@@ -12,9 +12,9 @@ export const PLUGIN_VERSION = readPluginVersion();
 function readPluginVersion(): string {
   try {
     const pkg = JSON.parse(readFileSync(resolve(PLUGIN_ROOT, 'package.json'), 'utf8')) as { version?: string };
-    return pkg.version ?? '1.0.0';
+    return pkg.version ?? '1.0.1';
   } catch {
-    return '1.0.0';
+    return '1.0.1';
   }
 }
 

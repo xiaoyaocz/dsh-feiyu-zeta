@@ -732,6 +732,41 @@ export class CompanionState {
     }));
   }
 
+  async clearRuntimeData(): Promise<{
+    bindingsCleared: number;
+    conversationsCleared: number;
+    effectsCleared: number;
+    sessionIds: string[];
+  }> {
+    return this.serial(async () => {
+      const sessionIds = new Set<string>();
+      const bindingsTable = this.domain.table('bindings');
+      const bindingKeys = [...bindingsTable.keys()];
+      for (const [, b] of bindingsTable.entries()) {
+        if (b.sessionId) sessionIds.add(b.sessionId);
+      }
+      for (const k of bindingKeys) await bindingsTable.delete(k);
+
+      const convTable = this.domain.table('conversations');
+      const convKeys = [...convTable.keys()];
+      for (const [, c] of convTable.entries()) {
+        if (c.sessionId) sessionIds.add(c.sessionId);
+      }
+      for (const k of convKeys) await convTable.delete(k);
+
+      const effectsTable = this.domain.table('effects');
+      const effectKeys = [...effectsTable.keys()];
+      for (const k of effectKeys) await effectsTable.delete(k);
+
+      return {
+        bindingsCleared: bindingKeys.length,
+        conversationsCleared: convKeys.length,
+        effectsCleared: effectKeys.length,
+        sessionIds: [...sessionIds],
+      };
+    });
+  }
+
   async snapshot(): Promise<StateSnapshot> {
     await Promise.all([this.settingsChain, this.writeChain]);
     const read = (name: keyof StateSnapshot['tables']) =>

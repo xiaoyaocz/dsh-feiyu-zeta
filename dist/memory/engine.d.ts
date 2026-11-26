@@ -221,6 +221,17 @@ export declare class MemoryEngine {
     }): EpisodeRecord[];
     searchMemories(query: string, limit?: number, ctx?: Pick<RecallContext, 'scope' | 'peerId' | 'speakerPersonIds' | 'sharePrivateAcrossChats'>): MemoryRecord[];
     recallForTurn(ctx: RecallContext): RecallResult;
+    clearData(options: {
+        knowledge?: boolean;
+        people?: boolean;
+    }): {
+        memoriesCleared: number;
+        episodesCleared: number;
+        pendingTurnsCleared: number;
+        handoversCleared: number;
+        peopleCleared: number;
+        groupMembersCleared: number;
+    };
     stats(): {
         peopleCount: number;
         memoryCount: number;

@@ -17,6 +17,7 @@ export interface CompanionApiDeps {
     runtime: CompanionRuntime;
     distiller: MemoryDistiller;
     rotator?: SessionRotator;
+    clearHistory?: () => void;
     memes: MemeManager;
     personaPhoto: PersonaPhotoStore;
     images: ImageManager;

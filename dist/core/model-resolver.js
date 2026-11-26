@@ -57,6 +57,14 @@ export class PrefsStore {
         this.data.sessionIds[key] = sessionId;
         this.save();
     }
+    clearAllSessionIds() {
+        const ids = Object.values(this.data.sessionIds).filter(Boolean);
+        if (ids.length > 0) {
+            this.data.sessionIds = {};
+            this.save();
+        }
+        return ids;
+    }
     getPreset(key) {
         return this.data.presets[key];
     }
@@ -234,6 +242,9 @@ export class ModelResolver {
     }
     setSessionId(sessionKey, sessionId) {
         this.prefs.setSessionId(sessionKey, sessionId);
+    }
+    clearAllSessionIds() {
+        return this.prefs.clearAllSessionIds();
     }
     getPreset(_sessionKey) {
         return this.prefs.getPreset(this.sharedKey);

@@ -10,6 +10,7 @@ export interface GatewayHandle {
     readonly bot: QQBot | undefined;
     manager: SessionManager;
     rotator: SessionRotator;
+    clearHistory(): void;
     getConnectionStatus(): QQConnectionStatus;
     reconnect(appId?: string, appSecret?: string): Promise<QQConnectionStatus>;
     disconnect(): Promise<void>;

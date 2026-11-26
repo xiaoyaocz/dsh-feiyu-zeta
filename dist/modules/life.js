@@ -412,6 +412,38 @@ export class LifeCoordinator {
             }).catch(() => { });
         }
     }
+    async resetRuntimeState() {
+        this.cancel();
+        await this.handle?.dispose().catch(() => { });
+        this.handle = undefined;
+        const previousSessionId = this.options.runtime.state.life.sessionId;
+        const cfg = this.options.runtime.state.settings.life;
+        await this.options.runtime.state.updateLife(() => ({
+            nextWakeAt: undefined,
+            nextWakeReason: '',
+            planRevision: 0,
+            runId: undefined,
+            claimedRunId: undefined,
+            runDay: '',
+            runCount: 0,
+            planningInitialized: false,
+            sessionId: undefined,
+            scheduleId: undefined,
+            lastRunAt: 0,
+            lastFinishedAt: 0,
+            status: cfg.enabled ? 'idle' : 'disabled',
+            summary: '',
+            focus: '',
+            error: undefined,
+            contactDay: '',
+            contactCount: 0,
+            contacts: {},
+        }));
+        if (cfg.enabled && !this.disposed) {
+            this.start();
+        }
+        return { ...(previousSessionId ? { previousSessionId } : {}) };
+    }
     async dispose() {
         this.disposed = true;
         this.cancel();

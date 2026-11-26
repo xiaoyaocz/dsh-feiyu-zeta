@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
+import { removeSessionFiles } from "../modules/backup-sessions.js";
 import { BUILTIN_VOICE_OPTIONS, synthesizeSpeechToFile } from "../modules/speech.js";
 import { ownerRoutes } from "../shared/host-routes.js";
 import { COMPANION_API_PATH } from "../shared/http-paths.js";
@@ -553,6 +554,85 @@ export function registerCompanionApiRoutes(deps) {
                 const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
                 const result = await deps.backup.restoreBackup(fromBase64(dataBase64), passphrase);
                 return sendJson(res, 200, { ok: true, ...result });
+            }
+            if (subPath === '/data/clear' && method === 'POST') {
+                const body = await readJsonBody(req);
+                const clearConversations = body.conversations !== false;
+                const clearKnowledge = body.knowledge !== false;
+                const clearPeople = body.people !== false;
+                const clearMediaCache = body.mediaCache !== false;
+                if (!clearConversations && !clearKnowledge && !clearPeople && !clearMediaCache) {
+                    return sendJson(res, 400, { error: '请至少选择一项要清除的数据' });
+                }
+                const cleared = await deps.runtime.withMaintenance(async () => {
+                    if (clearKnowledge || clearPeople) {
+                        await deps.distiller.cancelPending();
+                    }
+                    let sessions = 0;
+                    let bindings = 0;
+                    let conversations = 0;
+                    let effects = 0;
+                    let sessionFiles = 0;
+                    if (clearConversations) {
+                        const mgrIds = (await deps.runtime.gateway?.manager?.resetAllSessions?.()) ?? [];
+                        const stateRes = await deps.runtime.state.clearRuntimeData();
+                        const lifeRes = await deps.life.resetRuntimeState();
+                        deps.clearHistory?.();
+                        const allSessionIds = new Set([
+                            ...mgrIds,
+                            ...stateRes.sessionIds,
+                            ...(lifeRes.previousSessionId ? [lifeRes.previousSessionId] : []),
+                        ]);
+                        sessions = allSessionIds.size;
+                        bindings = stateRes.bindingsCleared;
+                        conversations = stateRes.conversationsCleared;
+                        effects = stateRes.effectsCleared;
+                        sessionFiles = await removeSessionFiles(allSessionIds).catch(() => 0);
+                    }
+                    const memRes = clearKnowledge || clearPeople
+                        ? deps.runtime.memory.clearData({ knowledge: clearKnowledge, people: clearPeople })
+                        : {
+                            memoriesCleared: 0,
+                            episodesCleared: 0,
+                            pendingTurnsCleared: 0,
+                            handoversCleared: 0,
+                            peopleCleared: 0,
+                            groupMembersCleared: 0,
+                        };
+                    let mediaFiles = 0;
+                    if (clearMediaCache) {
+                        const mediaDir = join(deps.runtime.dataDir, 'qq-media');
+                        const countFiles = async (dir) => {
+                            const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+                            let n = 0;
+                            for (const entry of entries) {
+                                if (entry.isDirectory())
+                                    n += await countFiles(join(dir, entry.name));
+                                else
+                                    n += 1;
+                            }
+                            return n;
+                        };
+                        mediaFiles = await countFiles(mediaDir);
+                        await rm(mediaDir, { recursive: true, force: true }).catch(() => { });
+                        await mkdir(mediaDir, { recursive: true }).catch(() => { });
+                    }
+                    return {
+                        sessions,
+                        bindings,
+                        conversations,
+                        effects,
+                        sessionFiles,
+                        memories: memRes.memoriesCleared,
+                        episodes: memRes.episodesCleared,
+                        pendingTurns: memRes.pendingTurnsCleared,
+                        handovers: memRes.handoversCleared,
+                        people: memRes.peopleCleared,
+                        groupMembers: memRes.groupMembersCleared,
+                        mediaFiles,
+                    };
+                }, false, { skipDistill: true });
+                return sendJson(res, 200, { ok: true, cleared });
             }
             return sendJson(res, 404, { error: `未知接口: ${method} ${subPath}` });
         }

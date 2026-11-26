@@ -133,6 +133,7 @@ export async function apply(ctx, config) {
                 runtime,
                 distiller,
                 rotator: gateway.rotator,
+                clearHistory: () => gateway.clearHistory(),
                 memes,
                 personaPhoto,
                 images,

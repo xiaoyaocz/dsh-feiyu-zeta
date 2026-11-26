@@ -537,6 +537,14 @@ export class MemoryDistiller {
     }
   }
 
+  async cancelPending(): Promise<void> {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.counts.clear();
+    for (const ctl of this.inflight) ctl.abort();
+    await this.chain.catch(() => {});
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);

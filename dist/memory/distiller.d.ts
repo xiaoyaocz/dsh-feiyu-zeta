@@ -60,6 +60,7 @@ export declare class MemoryDistiller {
         keepRecentTurns: number;
         recentEpisodes?: EpisodeRecord[];
     }): Promise<HandoverDraft>;
+    cancelPending(): Promise<void>;
     dispose(): Promise<void>;
 }
 //# sourceMappingURL=distiller.d.ts.map

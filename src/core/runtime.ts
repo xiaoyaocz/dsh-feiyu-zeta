@@ -349,7 +349,11 @@ export class CompanionRuntime implements ModuleHost {
     if (this.restartLock) throw new Error('恢复已完成，请重启 DSH');
   }
 
-  async withMaintenance<T>(work: () => Promise<T>, lockAfter = false): Promise<T> {
+  async withMaintenance<T>(
+    work: () => Promise<T>,
+    lockAfter = false,
+    options?: { skipDistill?: boolean },
+  ): Promise<T> {
     if (this.maintenanceGate || this.restartLock) throw new Error('已有备份或恢复正在进行');
     let release!: () => void;
     const promise = new Promise<void>((done) => { release = done; });
@@ -365,7 +369,9 @@ export class CompanionRuntime implements ModuleHost {
         await lifeAgent.whenIdle();
       }
       await this.sendChain;
-      await this.distiller?.distillAllPending().catch(() => {});
+      if (!options?.skipDistill) {
+        await this.distiller?.distillAllPending().catch(() => {});
+      }
       for (const cleanup of this.maintenanceCleanups) await cleanup();
       const result = await work();
       if (lockAfter) this.restartLock = true;

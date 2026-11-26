@@ -41,7 +41,7 @@ function MainCompanionView() {
 
 function DetailSettings(props: { view?: string } = {}) {
   if (props.view === 'summary') {
-    return h('span', null, '大肥鱼 · 1.0.0');
+    return h('span', null, '大肥鱼 · 1.0.1');
   }
   return h(CompanionPanel);
 }

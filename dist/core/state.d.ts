@@ -552,6 +552,12 @@ export declare class CompanionState {
     get migration(): MigrationState | undefined;
     setMigration(value: z.input<typeof migrationSchema>): Promise<void>;
     consumeMigrationGroup(appId: string, peerId: string): Promise<void>;
+    clearRuntimeData(): Promise<{
+        bindingsCleared: number;
+        conversationsCleared: number;
+        effectsCleared: number;
+        sessionIds: string[];
+    }>;
     snapshot(): Promise<StateSnapshot>;
     restoreSnapshot(snapshot: StateSnapshot): Promise<void>;
     close(): Promise<void>;

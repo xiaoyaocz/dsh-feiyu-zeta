@@ -472,6 +472,15 @@ export class MemoryDistiller {
             this.inflight.delete(controller);
         }
     }
+    async cancelPending() {
+        for (const timer of this.timers.values())
+            clearTimeout(timer);
+        this.timers.clear();
+        this.counts.clear();
+        for (const ctl of this.inflight)
+            ctl.abort();
+        await this.chain.catch(() => { });
+    }
     async dispose() {
         this.disposed = true;
         for (const timer of this.timers.values())

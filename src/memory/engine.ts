@@ -1317,6 +1317,66 @@ export class MemoryEngine {
     return { people, memories: scored, episodes, formatted };
   }
 
+  clearData(options: { knowledge?: boolean; people?: boolean }): {
+    memoriesCleared: number;
+    episodesCleared: number;
+    pendingTurnsCleared: number;
+    handoversCleared: number;
+    peopleCleared: number;
+    groupMembersCleared: number;
+  } {
+    const out = this.db.transaction(() => {
+      let memoriesCleared = 0;
+      let episodesCleared = 0;
+      let pendingTurnsCleared = 0;
+      let handoversCleared = 0;
+      let peopleCleared = 0;
+      let groupMembersCleared = 0;
+
+      if (options.knowledge) {
+        memoriesCleared = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM memories').get() as { c: number }).c ?? 0);
+        episodesCleared = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM episodes').get() as { c: number }).c ?? 0);
+        pendingTurnsCleared = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM turn_buffer').get() as { c: number }).c ?? 0);
+        handoversCleared = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM conversation_handovers').get() as { c: number }).c ?? 0);
+
+        this.db.db.exec(`
+          DELETE FROM memories_fts;
+          DELETE FROM memories;
+          DELETE FROM episodes_fts;
+          DELETE FROM episodes;
+          DELETE FROM turn_buffer;
+          DELETE FROM conversation_handovers;
+        `);
+      }
+
+      if (options.people) {
+        peopleCleared = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM people').get() as { c: number }).c ?? 0);
+        groupMembersCleared = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM group_members').get() as { c: number }).c ?? 0);
+        this.db.db.exec(`
+          DELETE FROM group_members;
+          DELETE FROM person_identities;
+          DELETE FROM people;
+        `);
+      }
+
+      return {
+        memoriesCleared,
+        episodesCleared,
+        pendingTurnsCleared,
+        handoversCleared,
+        peopleCleared,
+        groupMembersCleared,
+      };
+    });
+
+    try {
+      this.db.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Ignore checkpoint error when idle
+    }
+    return out;
+  }
+
   stats(): { peopleCount: number; memoryCount: number; episodeCount: number; pendingTurns: number; handoverCount: number } {
     const peopleCount = Number((this.db.db.prepare('SELECT COUNT(*) AS c FROM people').get() as { c: number }).c ?? 0);
     const memoryCount = Number((this.db.db.prepare("SELECT COUNT(*) AS c FROM memories WHERE status = 'active'").get() as { c: number }).c ?? 0);

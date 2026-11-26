@@ -65,6 +65,7 @@ export declare class SessionManager {
         nextSessionId: string;
     }>;
     compact(scope: ChatScope, peerId: string): Promise<CompactOutcome>;
+    resetAllSessions(): Promise<string[]>;
     disposeAll(): Promise<void>;
     quiesce(): Promise<void>;
     get size(): number;

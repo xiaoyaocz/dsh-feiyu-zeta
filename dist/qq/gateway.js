@@ -472,6 +472,7 @@ export async function bootstrapGateway(options) {
         },
         manager,
         rotator,
+        clearHistory: () => history.clear(),
         getConnectionStatus: () => ({ ...connectionState }),
         reconnect: (appId, appSecret) => startConnection(appId ?? config.appId, appSecret ?? config.appSecret),
         disconnect: async () => {

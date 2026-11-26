@@ -257,7 +257,7 @@ export class CompanionRuntime {
         if (this.restartLock)
             throw new Error('恢复已完成，请重启 DSH');
     }
-    async withMaintenance(work, lockAfter = false) {
+    async withMaintenance(work, lockAfter = false, options) {
         if (this.maintenanceGate || this.restartLock)
             throw new Error('已有备份或恢复正在进行');
         let release;
@@ -275,7 +275,9 @@ export class CompanionRuntime {
                 await lifeAgent.whenIdle();
             }
             await this.sendChain;
-            await this.distiller?.distillAllPending().catch(() => { });
+            if (!options?.skipDistill) {
+                await this.distiller?.distillAllPending().catch(() => { });
+            }
             for (const cleanup of this.maintenanceCleanups)
                 await cleanup();
             const result = await work();

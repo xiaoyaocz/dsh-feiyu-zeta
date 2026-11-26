@@ -150,6 +150,7 @@ export async function apply(ctx: Context, config: ImQQBotConfig): Promise<void> 
         runtime,
         distiller,
         rotator: gateway.rotator,
+        clearHistory: () => gateway.clearHistory(),
         memes,
         personaPhoto,
         images,

@@ -53,6 +53,9 @@ export declare class LifeCoordinator {
     private ensureLifeAgent;
     private armLocalTimer;
     private scheduleNextWake;
+    resetRuntimeState(): Promise<{
+        previousSessionId?: string;
+    }>;
     dispose(): Promise<void>;
 }
 //# sourceMappingURL=life.d.ts.map

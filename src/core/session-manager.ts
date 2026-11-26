@@ -541,6 +541,21 @@ export class SessionManager {
     }
   }
 
+  async resetAllSessions(): Promise<string[]> {
+    const records = [...this.sessions.entries()];
+    const activeIds = records.map(([, r]) => r.sessionId).filter(Boolean);
+    const storedIds = this.modelResolver.clearAllSessionIds();
+    this.sessions.clear();
+    for (const [key, record] of records) {
+      record.abortRequest?.();
+      record.agent.cancel({ kind: 'user' });
+      this.questionChannel?.cancelPending(key);
+      this.approvalChannel?.cancelPending(key);
+    }
+    await Promise.allSettled(records.map(([, r]) => r.handle.dispose()));
+    return [...new Set([...activeIds, ...storedIds])];
+  }
+
   async disposeAll(): Promise<void> {
     this.evictor.dispose();
     const records = [...this.sessions.values()];

@@ -28,6 +28,7 @@ export declare class PrefsStore {
     clearOverride(key: string): void;
     getSessionId(key: string): string | undefined;
     setSessionId(key: string, sessionId: string): void;
+    clearAllSessionIds(): string[];
     getPreset(key: string): string | undefined;
     setPreset(key: string, presetId: string): void;
     clearPreset(key: string): void;
@@ -58,6 +59,7 @@ export declare class ModelResolver {
     clearOverride(_sessionKey: string): void;
     getSessionId(sessionKey: string): string | undefined;
     setSessionId(sessionKey: string, sessionId: string): void;
+    clearAllSessionIds(): string[];
     getPreset(_sessionKey?: string): string | undefined;
     setPreset(_sessionKey: string, presetId: string): void;
     clearPreset(_sessionKey: string): void;

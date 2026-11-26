@@ -1,4 +1,4 @@
-import { readdir, readFile, stat, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { resolveDshHome, withinPath } from "../shared/utils.js";
 export function resolveSessionsRoot() {
@@ -56,5 +56,40 @@ export async function restoreSessionFiles(entries) {
         count += 1;
     }
     return count;
+}
+export async function removeSessionFiles(sessionIds) {
+    const validIds = [...sessionIds].filter((id) => typeof id === 'string' && id.trim().length >= 12);
+    if (!validIds.length)
+        return 0;
+    const root = resolveSessionsRoot();
+    let removed = 0;
+    async function walk(dir) {
+        let entries;
+        try {
+            entries = await readdir(dir, { withFileTypes: true });
+        }
+        catch {
+            return;
+        }
+        for (const entry of entries) {
+            const full = resolve(dir, entry.name);
+            if (!withinPath(full, root))
+                continue;
+            if (entry.isDirectory()) {
+                await walk(full);
+            }
+            else if (entry.isFile() && validIds.some((id) => entry.name.includes(id))) {
+                try {
+                    await rm(full, { force: true });
+                    removed += 1;
+                }
+                catch {
+                    // Ignore locked or missing session file
+                }
+            }
+        }
+    }
+    await walk(root);
+    return removed;
 }
 //# sourceMappingURL=backup-sessions.js.map

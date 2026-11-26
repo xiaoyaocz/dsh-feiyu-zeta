@@ -31,7 +31,7 @@ const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'creative', label: '生图与网页' },
   { id: 'qq', label: 'QQ 绑定与会话' },
   { id: 'security', label: '权限与安全' },
-  { id: 'backup', label: '备份与恢复' },
+  { id: 'backup', label: '数据与备份' },
 ];
 
 interface PersonItem {
@@ -262,6 +262,13 @@ export function CompanionPanel() {
   const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
   const [backupPass, setBackupPass] = useState('');
   const [backupInfo, setBackupInfo] = useState('');
+  const [clearOpts, setClearOpts] = useState({
+    conversations: true,
+    knowledge: true,
+    people: true,
+    mediaCache: true,
+  });
+  const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
     ensureCompanionStyles();
@@ -2326,82 +2333,217 @@ export function CompanionPanel() {
     );
   };
 
-  const renderBackupTab = () =>
-    h(
+  const renderBackupTab = () => {
+    const anyClearSelected =
+      clearOpts.conversations || clearOpts.knowledge || clearOpts.people || clearOpts.mediaCache;
+
+    return h(
       'div',
-      { className: 'dfy-card' },
+      { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
       h(
         'div',
-        null,
-        h('h3', { className: 'dfy-card-title' }, '全量加密备份与恢复 (.zeta2)'),
-        h('p', { className: 'dfy-card-desc' }, '采用 AES-256-GCM 加密并导出人设、形象照、共享表情库、SQLite 统一记忆与相关会话'),
-      ),
-      h(
-        'div',
-        { className: 'dfy-field' },
-        h('label', { className: 'dfy-label' }, '备份加密 / 解密密码'),
-        h('input', {
-          type: 'password',
-          className: 'dfy-input',
-          placeholder: '请输入不少于 4 位的密码（导出与恢复均需填写）',
-          value: backupPass,
-          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setBackupPass(e.target.value),
-        }),
-      ),
-      h(
-        'div',
-        { className: 'dfy-row' },
+        { className: 'dfy-card' },
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dfy-btn dfy-btn-primary',
-            onClick: async () => {
-              try {
-                const res = await apiJson<{ fileName: string; dataBase64: string; entryCount: number }>('backup/export', {
-                  method: 'POST',
-                  body: { passphrase: backupPass },
-                });
-                downloadBase64File(res.fileName, res.dataBase64);
-                flash(`已导出加密备份（共 ${res.entryCount} 项，含一致 SQLite 记忆快照）`);
-              } catch (e) {
-                setError(e instanceof Error ? e.message : '导出失败');
-              }
-            },
+          'div',
+          { className: 'dfy-card-head' },
+          h(
+            'div',
+            null,
+            h('h3', { className: 'dfy-card-title' }, '清除对话与知识库数据（保留全部配置）'),
+            h(
+              'p',
+              { className: 'dfy-card-desc' },
+              '仅清理历史聊天记录、记忆知识库与临时缓存；QQ 绑定、模型/语音/轮转/自主生活配置、人设形象、表情包、管理员与 API 密钥均完整保留',
+            ),
+          ),
+          h('span', { className: 'dfy-badge dfy-badge-warn' }, '保留配置'),
+        ),
+        h(SwitchControl, {
+          title: '对话会话与聊天历史',
+          description: '重置所有 QQ 群聊/私聊及自主生活会话上下文，清空活跃会话与执行记录',
+          checked: clearOpts.conversations,
+          onChange: (checked) => {
+            setConfirmClear(false);
+            setClearOpts({ ...clearOpts, conversations: checked });
           },
-          '导出加密备份 (.zeta2)',
+        }),
+        h(SwitchControl, {
+          title: '知识库与长期记忆',
+          description: '清除已提炼的长期记忆、对话情节流、待整理缓冲与翻篇交接备忘',
+          checked: clearOpts.knowledge,
+          onChange: (checked) => {
+            setConfirmClear(false);
+            setClearOpts({ ...clearOpts, knowledge: checked });
+          },
+        }),
+        h(SwitchControl, {
+          title: '人物档案与群成员',
+          description: '清除所有认识的朋友印象档案、多端 OpenID 关联及群内发言成员列表',
+          checked: clearOpts.people,
+          onChange: (checked) => {
+            setConfirmClear(false);
+            setClearOpts({ ...clearOpts, people: checked });
+          },
+        }),
+        h(SwitchControl, {
+          title: 'QQ 聊天附件缓存',
+          description: '清理收发图片/语音/文件下载缓存（不影响统一形象照与收藏表情包库）',
+          checked: clearOpts.mediaCache,
+          onChange: (checked) => {
+            setConfirmClear(false);
+            setClearOpts({ ...clearOpts, mediaCache: checked });
+          },
+        }),
+        confirmClear
+          ? h(
+              'div',
+              { className: 'dfy-toast dfy-toast-err' },
+              h('span', null, '确认立即清除所选数据？清除后无法恢复（所有设置、人设与密钥将完整保留）。'),
+              h(
+                'div',
+                { className: 'dfy-row', style: { flexShrink: 0 } },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dfy-btn dfy-btn-danger dfy-btn-sm',
+                    disabled: busy || !anyClearSelected,
+                    onClick: async () => {
+                      setBusy(true);
+                      try {
+                        const res = await apiJson<{
+                          cleared: {
+                            sessions: number;
+                            conversations: number;
+                            memories: number;
+                            episodes: number;
+                            handovers: number;
+                            people: number;
+                            mediaFiles: number;
+                          };
+                        }>('data/clear', {
+                          method: 'POST',
+                          body: clearOpts,
+                        });
+                        setConfirmClear(false);
+                        await Promise.all([refreshState(), refreshMemoryData('')]);
+                        const c = res.cleared;
+                        flash(
+                          `已清除数据并保留全部配置：会话 ${c.conversations}（${c.sessions} 个上下文）、记忆 ${c.memories}、情节 ${c.episodes}、交接 ${c.handovers}、人物 ${c.people}、附件缓存 ${c.mediaFiles}`,
+                        );
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : '清除数据失败');
+                      } finally {
+                        setBusy(false);
+                      }
+                    },
+                  },
+                  '确认立即清除',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dfy-btn dfy-btn-secondary dfy-btn-sm',
+                    disabled: busy,
+                    onClick: () => setConfirmClear(false),
+                  },
+                  '取消',
+                ),
+              ),
+            )
+          : h(
+              'div',
+              { className: 'dfy-row' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dfy-btn dfy-btn-danger',
+                  disabled: busy || !anyClearSelected,
+                  onClick: () => setConfirmClear(true),
+                },
+                '清除所选数据',
+              ),
+            ),
+      ),
+      h(
+        'div',
+        { className: 'dfy-card' },
+        h(
+          'div',
+          null,
+          h('h3', { className: 'dfy-card-title' }, '全量加密备份与恢复 (.zeta2)'),
+          h('p', { className: 'dfy-card-desc' }, '采用 AES-256-GCM 加密并导出人设、形象照、共享表情库、SQLite 统一记忆与相关会话'),
         ),
         h(
-          'label',
-          { className: 'dfy-btn dfy-btn-secondary dfy-file-label' },
-          '选择 .zeta2 档案校验并恢复',
+          'div',
+          { className: 'dfy-field' },
+          h('label', { className: 'dfy-label' }, '备份加密 / 解密密码'),
           h('input', {
-            type: 'file',
-            accept: '.zeta2',
-            onChange: async (e: React.ChangeEvent<HTMLInputElement>) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              try {
-                const dataBase64 = await fileToBase64(file);
-                const info = await apiJson<{ entryCount: number }>('backup/inspect', {
-                  method: 'POST',
-                  body: { dataBase64, passphrase: backupPass },
-                });
-                setBackupInfo(`档案校验通过，包含 ${info.entryCount} 项内容`);
-                const restored = await apiJson<{ requiresRestart: boolean }>('backup/restore', {
-                  method: 'POST',
-                  body: { dataBase64, passphrase: backupPass },
-                });
-                flash(restored.requiresRestart ? '恢复完成！请重启 DeepSeek Harness 以加载恢复的数据。' : '恢复完成！');
-              } catch (err) {
-                setError(err instanceof Error ? err.message : '备份校验或恢复失败');
-              }
-            },
+            type: 'password',
+            className: 'dfy-input',
+            placeholder: '请输入不少于 4 位的密码（导出与恢复均需填写）',
+            value: backupPass,
+            onChange: (e: React.ChangeEvent<HTMLInputElement>) => setBackupPass(e.target.value),
           }),
         ),
+        h(
+          'div',
+          { className: 'dfy-row' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dfy-btn dfy-btn-primary',
+              onClick: async () => {
+                try {
+                  const res = await apiJson<{ fileName: string; dataBase64: string; entryCount: number }>('backup/export', {
+                    method: 'POST',
+                    body: { passphrase: backupPass },
+                  });
+                  downloadBase64File(res.fileName, res.dataBase64);
+                  flash(`已导出加密备份（共 ${res.entryCount} 项，含一致 SQLite 记忆快照）`);
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : '导出失败');
+                }
+              },
+            },
+            '导出加密备份 (.zeta2)',
+          ),
+          h(
+            'label',
+            { className: 'dfy-btn dfy-btn-secondary dfy-file-label' },
+            '选择 .zeta2 档案校验并恢复',
+            h('input', {
+              type: 'file',
+              accept: '.zeta2',
+              onChange: async (e: React.ChangeEvent<HTMLInputElement>) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try {
+                  const dataBase64 = await fileToBase64(file);
+                  const info = await apiJson<{ entryCount: number }>('backup/inspect', {
+                    method: 'POST',
+                    body: { dataBase64, passphrase: backupPass },
+                  });
+                  setBackupInfo(`档案校验通过，包含 ${info.entryCount} 项内容`);
+                  const restored = await apiJson<{ requiresRestart: boolean }>('backup/restore', {
+                    method: 'POST',
+                    body: { dataBase64, passphrase: backupPass },
+                  });
+                  flash(restored.requiresRestart ? '恢复完成！请重启 DeepSeek Harness 以加载恢复的数据。' : '恢复完成！');
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : '备份校验或恢复失败');
+                }
+              },
+            }),
+          ),
+        ),
+        backupInfo ? h('div', { className: 'dfy-hint' }, backupInfo) : null,
       ),
-      backupInfo ? h('div', { className: 'dfy-hint' }, backupInfo) : null,
     );
+  };
 
   return h(
     'div',

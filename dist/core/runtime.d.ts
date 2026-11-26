@@ -181,7 +181,9 @@ export declare class CompanionRuntime implements ModuleHost {
     beginWriteOperation(controller: AbortController): () => void;
     onMaintenance(cleanup: () => Promise<void>): () => void;
     waitForMaintenance(signal?: AbortSignal): Promise<void>;
-    withMaintenance<T>(work: () => Promise<T>, lockAfter?: boolean): Promise<T>;
+    withMaintenance<T>(work: () => Promise<T>, lockAfter?: boolean, options?: {
+        skipDistill?: boolean;
+    }): Promise<T>;
     composeAgent(agentCtx: Context, agent: DshAgent): void;
     private buildPromptInput;
     bindRecord(record: SessionRecord): Promise<void>;
