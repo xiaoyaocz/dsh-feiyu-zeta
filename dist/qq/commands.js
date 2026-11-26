@@ -15,6 +15,7 @@ const HELP_TEXT = [
     '/compact - 压缩当前上下文',
     '/status - 查看当前对话状态',
     '/model [provider:model|reset] - 查看或切换对话模型',
+    '/thinking [等级|reset] - 查看或切换模型思考等级',
     '/preset [presetId|reset] - 查看或切换预设',
     '/tokens - 查看 Token 用量',
     '/export - 导出当前会话摘要（私聊/管理员）',
@@ -68,6 +69,7 @@ export async function handleSlashCommand(cmdCtx, deps) {
         case 'status': {
             const status = deps.manager.getStatus(cmdCtx.scope, cmdCtx.peerId);
             const handover = deps.runtime.memory.getHandover(convKey);
+            const activeEffort = status.reasoningEffort || status.defaultReasoningEffort;
             const modelLine = status.provider && status.model
                 ? `${status.provider}:${status.model}`
                 : status.defaultProvider && status.defaultModel
@@ -75,7 +77,7 @@ export async function handleSlashCommand(cmdCtx, deps) {
                     : '宿主默认';
             const lines = [
                 `会话：${status.active ? `进行中 (${status.messageCount} 条消息)` : '未激活'}`,
-                `模型：${modelLine}`,
+                `模型：${modelLine}${activeEffort ? `（思考：${activeEffort}）` : ''}`,
                 `预设：${status.preset || status.defaultPreset || '宿主默认'}`,
                 `心情：${deps.runtime.state.identity.mood}`,
                 ...(handover?.rotatedAt ? [`上次轮转：${new Date(handover.rotatedAt).toLocaleString('zh-CN')}`] : []),
@@ -102,7 +104,7 @@ export async function handleSlashCommand(cmdCtx, deps) {
                 const eff = deps.manager.getEffectiveModel(cmdCtx.scope, cmdCtx.peerId);
                 const list = await deps.manager.listAvailableModels();
                 const available = list.slice(0, 8).map((m) => `${m.provider}:${m.id}`).join('\n');
-                await deps.sendReply(cmdCtx.replyTarget, `当前模型：${eff ? `${eff.provider}:${eff.model}` : '未配置'}${available ? `\n可用示例：\n${available}` : ''}`);
+                await deps.sendReply(cmdCtx.replyTarget, `当前模型：${eff ? `${eff.provider}:${eff.model}${eff.reasoningEffort ? `（思考：${eff.reasoningEffort}）` : ''}` : '未配置'}${available ? `\n可用示例：\n${available}` : ''}`);
                 return true;
             }
             if (arg === 'reset' || arg === 'default') {
@@ -132,6 +134,42 @@ export async function handleSlashCommand(cmdCtx, deps) {
             }
             catch (error) {
                 await deps.sendReply(cmdCtx.replyTarget, error instanceof Error ? error.message : '切换模型失败');
+            }
+            return true;
+        }
+        case 'thinking':
+        case 'effort': {
+            if (cmdCtx.scope === 'group' && !isOwner && arg) {
+                await deps.sendReply(cmdCtx.replyTarget, '群聊里只有管理员可以切换思考等级。');
+                return true;
+            }
+            if (!arg) {
+                const eff = await deps.manager.modelResolver.resolveEffectiveRoute(`qqbot:${deps.runtime.appId}:${cmdCtx.scope}:${cmdCtx.peerId}`);
+                const cap = eff ? await deps.manager.modelResolver.resolveModelReasoning(eff.provider, eff.model) : { known: false };
+                const effortsText = cap.reasoning?.efforts.length
+                    ? cap.reasoning.efforts.map((e) => `${e.id}${e.name && e.name !== e.id ? ` (${e.name})` : ''}`).join('、')
+                    : cap.known
+                        ? '当前模型未开放思考等级调节'
+                        : '未知（支持透传 low / medium / high 等级）';
+                await deps.sendReply(cmdCtx.replyTarget, `当前模型：${eff ? `${eff.provider}:${eff.model}` : '未配置'}\n当前思考等级：${eff?.reasoningEffort || '默认'}\n支持等级：${effortsText}`);
+                return true;
+            }
+            if (arg === 'reset' || arg === 'default') {
+                try {
+                    const next = await deps.manager.setReasoningEffortOverride(cmdCtx.scope, cmdCtx.peerId, undefined);
+                    await deps.sendReply(cmdCtx.replyTarget, `已将 ${next.provider}:${next.model} 的思考等级恢复为默认。`);
+                }
+                catch (error) {
+                    await deps.sendReply(cmdCtx.replyTarget, error instanceof Error ? error.message : '恢复思考等级失败');
+                }
+                return true;
+            }
+            try {
+                const next = await deps.manager.setReasoningEffortOverride(cmdCtx.scope, cmdCtx.peerId, arg);
+                await deps.sendReply(cmdCtx.replyTarget, `已设置 ${next.provider}:${next.model} 思考等级为：${next.reasoningEffort}`);
+            }
+            catch (error) {
+                await deps.sendReply(cmdCtx.replyTarget, error instanceof Error ? error.message : '设置思考等级失败');
             }
             return true;
         }

@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-api-session-controller';
 import type { ImQQBotConfig } from '../config.ts';
 import type { ChatScope, Logger, ReplyTarget } from '../types.ts';
 import { IdleEvictor } from './idle-evictor.ts';
 import { ModelResolver, type ModelEntry, type ModelRoute } from './model-resolver.ts';
+import { ensureSessionPermissionMode, type SessionPermissionMode } from './session-permissions.ts';
 import type {
   AgentPresetsLike,
   CompactOutcome,
@@ -34,14 +36,34 @@ const COMPACTION_ERROR_HINTS: Record<string, string> = {
 
 function modelRoute(value: unknown): ModelRoute | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const route = value as { provider?: unknown; model?: unknown };
-  return typeof route.provider === 'string' && route.provider && typeof route.model === 'string' && route.model
-    ? { provider: route.provider, model: route.model }
+  const route = value as { provider?: unknown; model?: unknown; reasoningEffort?: unknown };
+  if (typeof route.provider !== 'string' || !route.provider || typeof route.model !== 'string' || !route.model) {
+    return undefined;
+  }
+  const effort = typeof route.reasoningEffort === 'string' && route.reasoningEffort.trim()
+    ? route.reasoningEffort.trim()
     : undefined;
+  return {
+    provider: route.provider,
+    model: route.model,
+    ...(effort ? { reasoningEffort: effort } : {}),
+  };
 }
 
 function sameRoute(left: ModelRoute | undefined, right: ModelRoute): boolean {
-  return left?.provider === right.provider && left.model === right.model;
+  return (
+    left?.provider === right.provider &&
+    left.model === right.model &&
+    (left.reasoningEffort || undefined) === (right.reasoningEffort || undefined)
+  );
+}
+
+function toAgentOptions(route: ModelRoute): { provider: string; model: string; reasoningEffort?: ReasoningEffortId } {
+  return {
+    provider: route.provider,
+    model: route.model,
+    ...(route.reasoningEffort ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
+  };
 }
 
 export class SessionManager {
@@ -54,6 +76,7 @@ export class SessionManager {
   public waitForReplies?: (sessionId: string, signal?: AbortSignal) => Promise<void>;
   public onComposeAgent?: (agentCtx: Context, agent: DshAgent) => void;
   public onBeforeDropSession?: (conversationKey: string) => Promise<void> | void;
+  public getDefaultPermissionMode?: () => SessionPermissionMode;
 
   constructor(
     private readonly ctx: Context,
@@ -169,7 +192,40 @@ export class SessionManager {
       );
     }
     if (!available) throw new Error('当前部署未提供该模型，请先检查宿主配置或 /model 列表。');
+    if (route.reasoningEffort?.trim()) {
+      const requested = route.reasoningEffort.trim();
+      const { known, reasoning } = await this.modelResolver.resolveModelReasoning(normalized.provider, normalized.model);
+      if (known && !reasoning?.efforts.some((e) => e.id === requested)) {
+        const supported = reasoning?.efforts.map((e) => e.id).join(', ') || '无';
+        throw new Error(`模型 ${normalized.provider}:${normalized.model} 不支持思考等级 "${requested}"（支持：${supported}）。`);
+      }
+      this.modelResolver.setOverride(key, { ...normalized, reasoningEffort: requested });
+      return;
+    }
     this.modelResolver.setOverride(key, normalized);
+  }
+
+  async setReasoningEffortOverride(scope: ChatScope, peerId: string, effort?: string): Promise<ModelRoute> {
+    const key = this.sessionKey(scope, peerId);
+    const current = await this.modelResolver.resolveEffectiveRoute(key);
+    if (!current) {
+      throw new Error('当前没有可用的对话模型，请先配置默认模型');
+    }
+    const clean = effort?.trim() || undefined;
+    if (clean) {
+      const { known, reasoning } = await this.modelResolver.resolveModelReasoning(current.provider, current.model);
+      if (known && !reasoning?.efforts.some((e) => e.id === clean)) {
+        const supported = reasoning?.efforts.map((e) => e.id).join(', ') || '无';
+        throw new Error(`模型 ${current.provider}:${current.model} 不支持思考等级 "${clean}"（支持：${supported}）。`);
+      }
+    }
+    const nextRoute: ModelRoute = {
+      provider: current.provider,
+      model: current.model,
+      ...(clean ? { reasoningEffort: clean } : {}),
+    };
+    this.modelResolver.setOverride(key, nextRoute);
+    return nextRoute;
   }
 
   async setPresetOverride(scope: ChatScope, peerId: string, presetId: string): Promise<PresetSwitchOutcome> {
@@ -245,9 +301,11 @@ export class SessionManager {
       sessionId: record?.sessionId,
       provider: route?.provider,
       model: route?.model,
+      reasoningEffort: route?.reasoningEffort,
       preset: record ? this.presetForAgent(record.agent) ?? record.agentPreset : undefined,
       defaultProvider: shared?.provider,
       defaultModel: shared?.model,
+      defaultReasoningEffort: shared?.reasoningEffort,
       defaultPreset: this.getEffectivePreset(scope, peerId),
       lastActivity: record?.lastActivity,
       messageCount: this.countMessages(record),
@@ -338,7 +396,9 @@ export class SessionManager {
       if (!shared || sameRoute(this.currentModel(record), shared)) return;
       const result = await this.ctx.sessionController.selectModel({
         sessionId: SessionId(record.sessionId),
-        ...shared,
+        provider: shared.provider,
+        model: shared.model,
+        ...(shared.reasoningEffort ? { reasoningEffort: shared.reasoningEffort } : {}),
       });
       record.selectedModel = modelRoute(result.selected) ?? shared;
     });
@@ -396,6 +456,7 @@ export class SessionManager {
     if (existing) {
       existing.replyTarget = replyTarget;
       existing.lastActivity = Date.now();
+      ensureSessionPermissionMode(this.ctx, existing.agent, this.getDefaultPermissionMode?.() ?? 'danger-full-access');
       await this.alignModel(existing);
       return existing;
     }
@@ -419,9 +480,15 @@ export class SessionManager {
       agentPreset = composed.agentPreset;
       try {
         const resumeRoute = this.modelResolver.getResumeRoute(key) ?? route;
+        const validResumeEffort = resumeRoute
+          ? await this.modelResolver.sanitizeReasoningEffort(resumeRoute.provider, resumeRoute.model, resumeRoute.reasoningEffort)
+          : undefined;
+        const normalizedResume = resumeRoute
+          ? { provider: resumeRoute.provider, model: resumeRoute.model, ...(validResumeEffort ? { reasoningEffort: validResumeEffort } : {}) }
+          : undefined;
         const resumed = await this.agents.resume({
           resumeSessionId: sessionId,
-          ...(resumeRoute ? { agentOptions: resumeRoute } : {}),
+          ...(normalizedResume ? { agentOptions: toAgentOptions(normalizedResume) } : {}),
           ...(composed.setup ? { setup: composed.setup } : {}),
         });
         agent = resumed.agent;
@@ -434,7 +501,7 @@ export class SessionManager {
             cwd: this.config.cwd || process.cwd(),
             ...(agentPreset ? { agentPreset } : {}),
           },
-          ...(route ? { agentOptions: route } : {}),
+          ...(route ? { agentOptions: toAgentOptions(route) } : {}),
           ...(composed.setup ? { setup: composed.setup } : {}),
         });
         agent = created.agent;
@@ -457,6 +524,7 @@ export class SessionManager {
     };
 
     this.sessions.set(key, record);
+    ensureSessionPermissionMode(this.ctx, agent, this.getDefaultPermissionMode?.() ?? 'danger-full-access');
     await this.alignModel(record);
     return record;
   }

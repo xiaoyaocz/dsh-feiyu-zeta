@@ -48,9 +48,12 @@ export function buildSystemPromptText(input: PromptContextInput): string {
   const sceneRule = input.isLife
     ? [
         '现在是你自己的空闲时间，没人催你回复。',
-        '可以逛逛网页、搜感兴趣的话题、翻翻允许读取的聊天记录、画点图或整理随记；如果真的很想分享给某位允许联系的朋友，再用 qq_send / meme_send / voice_speak 明确指定 target 发过去。',
+        s.life.fullAccess
+          ? '你当前在自主生活下拥有高权限（完全权限）：可以自然使用工作区文件、命令行、浏览器、生图、已安装插件（如云手机/Android等）和子代理完成自己的探索或创作；但不要主动修改插件配置、账号密钥或安装卸载插件。'
+          : '',
+        '可以逛逛网页、搜感兴趣的话题、翻翻允许读取的聊天记录、画点图或整理随记；如果真的很想分享给某位允许联系的朋友，再用 qq_send / meme_send / voice_speak 明确指定 target 发过去（你主动发出去的消息会自动同步到那个聊天的上下文里，不用担心对方回消息时你接不上话）。',
         '每轮快结束时，用 life_update 简单记下这轮真实做了什么，再调用 life_plan_next 决定下次醒来的时间（或 rest=true 先休息）。',
-      ].join('\n')
+      ].filter(Boolean).join('\n')
     : input.binding?.scope === 'group'
       ? [
           '你正在 QQ 群里跟大家一起聊天，你只是群里一个普通又好玩的成员，不是客服或主持人。',
@@ -124,6 +127,7 @@ export function buildDynamicContextText(input: PromptContextInput): string {
     const contactText = input.lifeContext.contactableSummary || (s.life.allowContact ? (s.life.targets.join('、') || '暂无') : '已关闭');
     const lifeLines = [
       `兴趣方向：${s.life.interests}`,
+      s.life.fullAccess ? '当前权限模式：完全权限（可使用宿主命令行、工作区、已安装插件与子代理）' : '',
       input.lifeContext.focus ? `当前关注：${input.lifeContext.focus}` : '',
       input.lifeContext.summary ? `上次活动记录：${input.lifeContext.summary}` : '',
       `可读取聊天：${readableText}；可主动联系（含群内@成员）：${contactText}`,

@@ -397,7 +397,10 @@ export function registerSpeechTools(runtime: CompanionRuntime): void {
       });
 
       if (!shouldSend) return { ok: true, ...synth, sent: false };
-      const sent = await runtime.sendFile(exec.agent, synth.filePath, args.target, exec.signal);
+      const sent = await runtime.sendFile(exec.agent, synth.filePath, args.target, exec.signal, {
+        mediaKind: 'speech',
+        summary: `[发送了语音消息：「${args.text.trim().slice(0, 300)}」]`,
+      });
       return { ok: true, ...synth, sent: true, delivery: sent };
     },
   });

@@ -70,4 +70,83 @@ describe('core/model-resolver', () => {
       model: 'deepseek-chat',
     });
   });
+
+  it('discovers reasoning efforts, preserves supported thinking levels, and drops unsupported ones safely', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'feiyu-reasoning-'));
+    tempDirs.push(dataDir);
+    process.env.DSH_HOME = dataDir;
+    const config = ConfigSchema({
+      provider: 'deepseek-account',
+      model: 'deepseek-chat',
+      reasoningEffort: 'high',
+    });
+
+    const ctxWithCatalog = {
+      get(service: string) {
+        if (service === 'llm') {
+          return {
+            listProviders: () => ['deepseek-account'],
+            listModels: async () => [{ id: 'deepseek-chat', name: 'DeepSeek Chat', inputModalities: ['text'] }],
+            resolveModelInfo: async (_p: string, model: string) => ({
+              id: model,
+              reasoning: model === 'deepseek-chat'
+                ? { efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }], defaultEffort: 'low' }
+                : { efforts: [{ id: 'minimal', name: '极低' }] },
+            }),
+          };
+        }
+        return undefined;
+      },
+      sessionController: {
+        modelCatalog: async () => ({
+          default: { provider: 'deepseek-account', model: 'deepseek-chat' },
+          groups: [
+            {
+              id: 'deepseek-account',
+              models: [
+                {
+                  id: 'deepseek-chat',
+                  name: 'DeepSeek Chat',
+                  reasoning: {
+                    efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+                    defaultEffort: 'low',
+                  },
+                },
+                {
+                  id: 'deepseek-lite',
+                  name: 'DeepSeek Lite',
+                  reasoning: { efforts: [] },
+                },
+              ],
+            },
+          ],
+        }),
+      },
+    } as never;
+
+    const resolver = new ModelResolver(ctxWithCatalog, config, silentLogger, dataDir);
+
+    const models = await resolver.listModels();
+    expect(models[0]?.reasoning?.efforts.map((e) => e.id)).toEqual(['low', 'high']);
+    expect(models[0]?.reasoningKnown).toBe(true);
+
+    // Configured supported effort is preserved
+    expect(await resolver.resolveEffectiveRoute('s1')).toEqual({
+      provider: 'deepseek-account',
+      model: 'deepseek-chat',
+      reasoningEffort: 'high',
+    });
+
+    // Switching to another model that doesn't support 'high' drops effort safely
+    expect(
+      await resolver.resolveEffectiveRoute('s1', {
+        provider: 'deepseek-account',
+        model: 'deepseek-other',
+        reasoningEffort: 'high',
+      }),
+    ).toEqual({
+      provider: 'deepseek-account',
+      model: 'deepseek-other',
+    });
+  });
 });

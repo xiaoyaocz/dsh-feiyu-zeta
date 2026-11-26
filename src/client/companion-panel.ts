@@ -1,9 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import type { QQConnectionStatus } from '../shared/bind-protocol.ts';
 import { COMPANION_API_PATH } from '../shared/http-paths.ts';
+import {
+  IMAGE_MODEL_SPECS,
+  resolveImageModelSpec,
+  type ImageBackground,
+  type ImageComplexity,
+  type ImageGptVersion,
+  type ImageModeration,
+  type ImageOutputFormat,
+  type ImageQuality,
+  type ImageResolution,
+  type ImageSvgReasoningEffort,
+} from '../shared/image-models.ts';
 import { BindPage } from './bind-page.ts';
 import { ConfigPanel } from './config-panel.ts';
-import { ModelSelect, type ModelOptionItem } from './model-select.ts';
+import { ModelSelect, ReasoningEffortSelect, type ModelOptionItem } from './model-select.ts';
 import { apiJson, downloadBase64File, fileToBase64 } from './settings-draft.ts';
 import { BigFishEmblem, ensureCompanionStyles, SwitchControl } from './styles.ts';
 
@@ -114,7 +126,10 @@ interface StateResponse {
     revision: number;
   };
   settings: {
-    security: { administrators: string[] };
+    security: {
+      administrators: string[];
+      defaultPermissionMode?: 'danger-full-access' | 'workspace-write' | 'read-only';
+    };
     chat: {
       c2cWaitMs: number;
       c2cMaxWaitMs: number;
@@ -132,6 +147,7 @@ interface StateResponse {
       distillEveryTurns: number;
       distillProvider: string;
       distillModel: string;
+      distillReasoningEffort: string;
       injectMemories: number;
       injectEpisodes: number;
       sharePrivateAcrossChats: boolean;
@@ -144,10 +160,37 @@ interface StateResponse {
       minimax: { model: string; voice: string; speed: number; emotion?: string };
     };
     browser: { enabled: boolean; accountId: string };
-    images: { enabled: boolean; baseUrl: string; model: string };
+    images: {
+      enabled: boolean;
+      baseUrl: string;
+      model: string;
+      size: string;
+      resolution: ImageResolution;
+      n: number;
+      nsfwCheck: boolean;
+      officialFallback: boolean;
+      googleSearch: boolean;
+      googleImageSearch: boolean;
+      version: ImageGptVersion;
+      quality: ImageQuality;
+      outputFormat: ImageOutputFormat;
+      outputCompression: number;
+      background: ImageBackground;
+      moderation: ImageModeration;
+      complexity: ImageComplexity;
+      frameCount: number;
+      frameDurationMs: number;
+      svgModel: string;
+      svgReasoningEffort: ImageSvgReasoningEffort;
+      timeoutMs: number;
+      pollIntervalMs: number;
+      maxWaitMs: number;
+      dailyLimit: number;
+    };
     deployments: { enabled: boolean; workersSubdomain: string; deployPrefix: string; defaultTtlMinutes: number };
     life: {
       enabled: boolean;
+      fullAccess?: boolean;
       minIntervalMinutes: number;
       defaultMinutes: number;
       maxMinutes: number;
@@ -165,6 +208,7 @@ interface StateResponse {
       interests: string;
       provider: string;
       model: string;
+      reasoningEffort: string;
       preset: string;
     };
     rotation: {
@@ -224,7 +268,7 @@ interface StateResponse {
     episodeCount?: number;
   };
   models: ModelOptionItem[];
-  defaultModel?: { provider: string; model: string };
+  defaultModel?: { provider: string; model: string; reasoningEffort?: string };
   presets: Array<{ id: string; name?: string }>;
 }
 
@@ -263,7 +307,9 @@ export function CompanionPanel() {
   const [apiKeys, setApiKeys] = useState({ mimo: '', minimax: '', cloudflare: '', apimart: '' });
   const [ttsPreviewText, setTtsPreviewText] = useState('你好呀，今天过得怎么样？');
   const [ttsAudioUrl, setTtsAudioUrl] = useState('');
-  const [images, setImages] = useState<Array<{ fileName: string; filePath: string; prompt: string }>>([]);
+  const [images, setImages] = useState<Array<{ fileName: string; filePath: string; prompt: string; model?: string }>>([]);
+  const [imgTestPrompt, setImgTestPrompt] = useState('一只橘猫坐在阳光木桌上，温暖治愈，细腻光影');
+  const [imgTestSelfPortrait, setImgTestSelfPortrait] = useState(false);
   const [deployments, setDeployments] = useState<Array<{ id: string; title: string; url: string; expiresAt: number }>>([]);
 
   const [selectedAdminFriend, setSelectedAdminFriend] = useState('');
@@ -718,21 +764,52 @@ export function CompanionPanel() {
         }),
         h(
           'div',
-          { style: { display: 'grid', gridTemplateColumns: '1fr auto', gap: '10px', alignItems: 'end' } },
+          { style: { display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '10px', alignItems: 'end' } },
           h(ModelSelect, {
             label: '记忆蒸馏总结模型（留空自动跟随默认）',
             provider: data.settings.memory.distillProvider,
             model: data.settings.memory.distillModel,
             models: data.models,
             defaultModel: data.defaultModel,
+            currentReasoningEffort: data.settings.memory.distillReasoningEffort || '',
+            onReasoningEffortChange: (effort) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      settings: { ...prev.settings, memory: { ...prev.settings.memory, distillReasoningEffort: effort } },
+                    }
+                  : prev,
+              ),
             onChange: (provider, model) =>
-              setData({
-                ...data,
-                settings: {
-                  ...data.settings,
-                  memory: { ...data.settings.memory, distillProvider: provider, distillModel: model },
-                },
-              }),
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      settings: {
+                        ...prev.settings,
+                        memory: { ...prev.settings.memory, distillProvider: provider, distillModel: model },
+                      },
+                    }
+                  : prev,
+              ),
+          }),
+          h(ReasoningEffortSelect, {
+            label: '蒸馏模型思考等级',
+            provider: data.settings.memory.distillProvider,
+            model: data.settings.memory.distillModel,
+            reasoningEffort: data.settings.memory.distillReasoningEffort || '',
+            models: data.models,
+            defaultModel: data.defaultModel,
+            onChange: (effort) =>
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      settings: { ...prev.settings, memory: { ...prev.settings.memory, distillReasoningEffort: effort } },
+                    }
+                  : prev,
+              ),
           }),
           h(
             'button',
@@ -744,6 +821,7 @@ export function CompanionPanel() {
                   memory: {
                     distillProvider: data.settings.memory.distillProvider,
                     distillModel: data.settings.memory.distillModel,
+                    distillReasoningEffort: data.settings.memory.distillReasoningEffort || '',
                   },
                 }),
             },
@@ -1126,6 +1204,12 @@ export function CompanionPanel() {
         onChange: (checked) => void patchSettings({ life: { enabled: checked } }),
       }),
       h(SwitchControl, {
+        title: '自主生活高权限模式（完全权限）',
+        description: '开启后自主生活默认以完全权限运行，可调用已安装插件（如云手机/Android）、命令行、工作区文件与子代理；仍禁止直接修改敏感插件配置',
+        checked: data.settings.life.fullAccess !== false,
+        onChange: (checked) => void patchSettings({ life: { fullAccess: checked } }),
+      }),
+      h(SwitchControl, {
         title: '允许主动给 QQ 好友/群发消息',
         description: '受限于下方的可联系对象、每日次数上限、冷却时间与安静时段',
         checked: data.settings.life.allowContact,
@@ -1158,8 +1242,27 @@ export function CompanionPanel() {
           model: data.settings.life.model,
           models: data.models,
           defaultModel: data.defaultModel,
+          currentReasoningEffort: data.settings.life.reasoningEffort || '',
+          onReasoningEffortChange: (effort) =>
+            setData((prev) =>
+              prev ? { ...prev, settings: { ...prev.settings, life: { ...prev.settings.life, reasoningEffort: effort } } } : prev,
+            ),
           onChange: (provider, model) =>
-            setData({ ...data, settings: { ...data.settings, life: { ...data.settings.life, provider, model } } }),
+            setData((prev) =>
+              prev ? { ...prev, settings: { ...prev.settings, life: { ...prev.settings.life, provider, model } } } : prev,
+            ),
+        }),
+        h(ReasoningEffortSelect, {
+          label: '自主生活思考等级',
+          provider: data.settings.life.provider,
+          model: data.settings.life.model,
+          reasoningEffort: data.settings.life.reasoningEffort || '',
+          models: data.models,
+          defaultModel: data.defaultModel,
+          onChange: (effort) =>
+            setData((prev) =>
+              prev ? { ...prev, settings: { ...prev.settings, life: { ...prev.settings.life, reasoningEffort: effort } } } : prev,
+            ),
         }),
         h(
           'div',
@@ -1300,6 +1403,7 @@ export function CompanionPanel() {
                   targets: data.settings.life.targets,
                   provider: data.settings.life.provider,
                   model: data.settings.life.model,
+                  reasoningEffort: data.settings.life.reasoningEffort || '',
                   preset: data.settings.life.preset,
                 },
               }),
@@ -1713,8 +1817,21 @@ export function CompanionPanel() {
     );
   };
 
-  const renderCreativeTab = () =>
-    h(
+  const renderCreativeTab = () => {
+    const imgCfg = data.settings.images;
+    const updateImg = (partial: Partial<StateResponse['settings']['images']>) =>
+      setData({ ...data, settings: { ...data.settings, images: { ...imgCfg, ...partial } } });
+    const imgSpec = resolveImageModelSpec(imgCfg.model);
+    const isKnownModel = IMAGE_MODEL_SPECS.some(
+      (s) => s.id === imgCfg.model || s.aliases?.includes(imgCfg.model),
+    );
+    const modelGroups = [...new Set(IMAGE_MODEL_SPECS.map((s) => s.group))];
+    const sizeInList = imgSpec.sizes.includes(imgCfg.size);
+    const effectiveFormat = imgSpec.supportsOutputFormat ? imgCfg.outputFormat : 'png';
+    const isGif = imgSpec.supportsOutputFormat && effectiveFormat === 'gif';
+    const isSvg = imgSpec.supportsOutputFormat && effectiveFormat === 'svg';
+
+    return h(
       'div',
       { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
       h(
@@ -1727,14 +1844,20 @@ export function CompanionPanel() {
             'div',
             null,
             h('h3', { className: 'dfy-card-title' }, 'ApiMart 创意生图与自拍'),
-            h('p', { className: 'dfy-card-desc' }, '开启后大肥鱼可生成图片，或参考人设形象图画自拍照'),
+            h('p', { className: 'dfy-card-desc' }, '支持 Nano Banana 2.1 / Flash 3.1 / Lite 与 GPT-Image 2.6 全系列模型，按所选模型自动切换专属参数'),
           ),
           h(
             'span',
             { className: data.credentials.apimart ? 'dfy-badge dfy-badge-ok' : 'dfy-badge dfy-badge-warn' },
-            data.credentials.apimart ? '密钥已配置' : '未配置密钥',
+            data.credentials.apimart ? `密钥已配置 · ${imgCfg.model}` : '未配置密钥',
           ),
         ),
+        h(SwitchControl, {
+          title: '启用创意生图与自拍能力',
+          description: '开启后对话及自主生活可调用 image_generate 生成图片或参考人设形象自拍',
+          checked: imgCfg.enabled,
+          onChange: (checked) => void patchSettings({ images: { enabled: checked } }),
+        }),
         h(
           'div',
           { className: 'dfy-row' },
@@ -1747,6 +1870,576 @@ export function CompanionPanel() {
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => setApiKeys({ ...apiKeys, apimart: e.target.value }),
           }),
           h('button', { type: 'button', className: 'dfy-btn dfy-btn-primary', onClick: () => void saveCredential('apimart', apiKeys.apimart) }, '保存密钥'),
+        ),
+        h(
+          'div',
+          { className: 'dfy-grid-2' },
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '生图模型'),
+            h(
+              'select',
+              {
+                className: 'dfy-select',
+                value: isKnownModel ? imgSpec.id : '__custom__',
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+                  const val = e.target.value;
+                  if (val === '__custom__') {
+                    updateImg({ model: isKnownModel ? '' : imgCfg.model });
+                    return;
+                  }
+                  const nextSpec = resolveImageModelSpec(val);
+                  const nextRes = nextSpec.resolutions.includes(imgCfg.resolution)
+                    ? imgCfg.resolution
+                    : (nextSpec.resolutions.includes('1K') ? '1K' : nextSpec.resolutions[0]!);
+                  const nextN = Math.min(nextSpec.maxN, Math.max(1, imgCfg.n || 1));
+                  const nextSize = nextSpec.sizes.includes(imgCfg.size) ? imgCfg.size : 'auto';
+                  const nextFmt = nextSpec.supportsOutputFormat ? imgCfg.outputFormat : 'png';
+                  updateImg({
+                    model: val,
+                    resolution: nextRes,
+                    n: nextN,
+                    size: nextSize,
+                    outputFormat: nextFmt,
+                  });
+                },
+              },
+              modelGroups.map((grp) =>
+                h(
+                  'optgroup',
+                  { key: grp, label: grp },
+                  IMAGE_MODEL_SPECS.filter((s) => s.group === grp).map((s) =>
+                    h('option', { key: s.id, value: s.id }, `${s.label} (${s.id})`),
+                  ),
+                ),
+              ),
+              h('option', { value: '__custom__' }, '自定义模型 ID...'),
+            ),
+            h('span', { className: 'dfy-hint' }, imgSpec.description),
+          ),
+          !isKnownModel
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '自定义模型 ID'),
+                h('input', {
+                  type: 'text',
+                  className: 'dfy-input',
+                  placeholder: '例如 gemini-3.1-flash-image-preview',
+                  value: imgCfg.model,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) => updateImg({ model: e.target.value }),
+                }),
+              )
+            : h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'ApiMart 接口地址'),
+                h('input', {
+                  type: 'text',
+                  className: 'dfy-input',
+                  placeholder: 'https://api.apimart.ai',
+                  value: imgCfg.baseUrl,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) => updateImg({ baseUrl: e.target.value }),
+                }),
+              ),
+          !isKnownModel
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'ApiMart 接口地址'),
+                h('input', {
+                  type: 'text',
+                  className: 'dfy-input',
+                  placeholder: 'https://api.apimart.ai',
+                  value: imgCfg.baseUrl,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) => updateImg({ baseUrl: e.target.value }),
+                }),
+              )
+            : null,
+          imgSpec.supportsVersion
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'GPT-Image 版本 (version)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.version,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ version: e.target.value as ImageGptVersion }),
+                  },
+                  h('option', { value: 'flare' }, 'Flare（默认 · 速度优先）'),
+                  h('option', { value: 'sunburst' }, 'Sunburst（精细构图与编辑）'),
+                ),
+              )
+            : null,
+          imgSpec.supportsOutputFormat
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '输出格式 (output_format)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.outputFormat,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ outputFormat: e.target.value as ImageOutputFormat }),
+                  },
+                  h('option', { value: 'png' }, 'PNG（默认无损，支持透明背景）'),
+                  h('option', { value: 'jpeg' }, 'JPEG（体积更小，可设压缩质量）'),
+                  h('option', { value: 'webp' }, 'WebP（支持透明与压缩）'),
+                  h('option', { value: 'gif' }, 'GIF 动图'),
+                  h('option', { value: 'svg' }, 'SVG 矢量图（2.6 支持）'),
+                ),
+              )
+            : null,
+          !isGif
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '画面比例 / 尺寸 (size)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: sizeInList ? imgCfg.size : '__pixel__',
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+                      const val = e.target.value;
+                      if (val === '__pixel__') {
+                        updateImg({ size: sizeInList ? '1024x1024' : imgCfg.size });
+                      } else {
+                        updateImg({ size: val });
+                      }
+                    },
+                  },
+                  imgSpec.sizes.map((s) =>
+                    h('option', { key: s, value: s }, s === 'auto' ? 'auto（自动比例）' : s),
+                  ),
+                  imgSpec.allowExactPixelSize ? h('option', { value: '__pixel__' }, '精确像素（如 1600x1200）') : null,
+                ),
+                imgSpec.allowExactPixelSize && !sizeInList
+                  ? h('input', {
+                      type: 'text',
+                      className: 'dfy-input',
+                      placeholder: '宽x高（需为16倍数，如 1600x1200）',
+                      value: imgCfg.size,
+                      onChange: (e: React.ChangeEvent<HTMLInputElement>) => updateImg({ size: e.target.value }),
+                    })
+                  : null,
+              )
+            : imgSpec.family === 'gpt-image-2.6'
+              ? h(
+                  'div',
+                  { className: 'dfy-field' },
+                  h('label', { className: 'dfy-label' }, 'GIF 单帧像素尺寸 (size，auto=512x512)'),
+                  h('input', {
+                    type: 'text',
+                    className: 'dfy-input',
+                    placeholder: 'auto 或 512x512 / 768x768',
+                    value: imgCfg.size === 'auto' || /^\d+x\d+$/i.test(imgCfg.size) ? imgCfg.size : 'auto',
+                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => updateImg({ size: e.target.value }),
+                  }),
+                )
+              : null,
+          !isGif
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '分辨率档位 (resolution)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    disabled: imgSpec.resolutions.length <= 1,
+                    value: imgSpec.resolutions.includes(imgCfg.resolution) ? imgCfg.resolution : imgSpec.resolutions[0]!,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ resolution: e.target.value as ImageResolution }),
+                  },
+                  imgSpec.resolutions.map((r) => h('option', { key: r, value: r }, r)),
+                ),
+                imgSpec.family === 'gemini-flash-lite'
+                  ? h('span', { className: 'dfy-hint' }, 'Lite 模型仅支持 1K 分辨率')
+                  : null,
+              )
+            : null,
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, `单次生成张数 (n，上限 ${isSvg ? 1 : imgSpec.maxN})`),
+            h('input', {
+              type: 'number',
+              min: 1,
+              max: isSvg ? 1 : imgSpec.maxN,
+              disabled: imgSpec.maxN <= 1 || isSvg,
+              className: 'dfy-input',
+              value: Math.min(isSvg ? 1 : imgSpec.maxN, Math.max(1, imgCfg.n || 1)),
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateImg({ n: Math.max(1, Math.min(imgSpec.maxN, Number(e.target.value) || 1)) }),
+            }),
+          ),
+          imgSpec.supportsQuality
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '渲染质量 (quality)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.quality,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ quality: e.target.value as ImageQuality }),
+                  },
+                  h('option', { value: 'auto' }, 'auto（自动）'),
+                  h('option', { value: 'low' }, 'low（快速）'),
+                  h('option', { value: 'medium' }, 'medium（均衡）'),
+                  h('option', { value: 'high' }, 'high（高精细）'),
+                  h('option', { value: 'xhigh' }, 'xhigh（极高）'),
+                  h('option', { value: 'max' }, 'max（最高）'),
+                ),
+              )
+            : null,
+          imgSpec.supportsComplexity
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '规划复杂度 (complexity)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.complexity,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ complexity: e.target.value as ImageComplexity }),
+                  },
+                  h('option', { value: '' }, '默认（不下发）'),
+                  h('option', { value: 'low' }, 'low（简洁/微调）'),
+                  h('option', { value: 'medium' }, 'medium（适中）'),
+                  h('option', { value: 'high' }, 'high（复杂文字/构图）'),
+                ),
+              )
+            : null,
+          imgSpec.supportsBackground
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '背景模式 (background)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.background,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ background: e.target.value as ImageBackground }),
+                  },
+                  h('option', { value: 'auto' }, 'auto（自动）'),
+                  h('option', { value: 'opaque' }, 'opaque（不透明）'),
+                  h('option', { value: 'transparent' }, 'transparent（透明，PNG/WebP/SVG适用）'),
+                ),
+              )
+            : null,
+          imgSpec.supportsOutputCompression && (effectiveFormat === 'jpeg' || effectiveFormat === 'webp')
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '压缩质量 (output_compression，0-100)'),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  max: 100,
+                  className: 'dfy-input',
+                  value: imgCfg.outputCompression,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                    updateImg({ outputCompression: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }),
+                }),
+              )
+            : null,
+          imgSpec.supportsModeration
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, '审核强度 (moderation)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.moderation,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ moderation: e.target.value as ImageModeration }),
+                  },
+                  h('option', { value: 'low' }, 'low（宽松，默认）'),
+                  h('option', { value: 'auto' }, 'auto（标准）'),
+                ),
+              )
+            : null,
+          imgSpec.supportsGifParams && isGif
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'GIF 帧数 (frame_count，2-16)'),
+                h('input', {
+                  type: 'number',
+                  min: 2,
+                  max: 16,
+                  className: 'dfy-input',
+                  value: imgCfg.frameCount,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                    updateImg({ frameCount: Math.max(2, Math.min(16, Number(e.target.value) || 9)) }),
+                }),
+              )
+            : null,
+          imgSpec.supportsGifParams && isGif
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'GIF 每帧时长 (frame_duration_ms)'),
+                h('input', {
+                  type: 'number',
+                  min: 20,
+                  max: 5000,
+                  step: 10,
+                  className: 'dfy-input',
+                  value: imgCfg.frameDurationMs,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                    updateImg({ frameDurationMs: Math.max(20, Math.min(5000, Number(e.target.value) || 200)) }),
+                }),
+              )
+            : null,
+          imgSpec.supportsSvgParams && isSvg
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'SVG 编写文本模型 (svg.model)'),
+                h('input', {
+                  type: 'text',
+                  className: 'dfy-input',
+                  placeholder: '如 gpt-5.4-mini / gpt-5.6-sol / gpt-4.1-mini',
+                  value: imgCfg.svgModel,
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) => updateImg({ svgModel: e.target.value }),
+                }),
+              )
+            : null,
+          imgSpec.supportsSvgParams && isSvg
+            ? h(
+                'div',
+                { className: 'dfy-field' },
+                h('label', { className: 'dfy-label' }, 'SVG 编写思考深度 (svg.reasoning.effort)'),
+                h(
+                  'select',
+                  {
+                    className: 'dfy-select',
+                    value: imgCfg.svgReasoningEffort,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+                      updateImg({ svgReasoningEffort: e.target.value as ImageSvgReasoningEffort }),
+                  },
+                  h('option', { value: '' }, '省略（模型默认）'),
+                  h('option', { value: 'none' }, 'none'),
+                  h('option', { value: 'minimal' }, 'minimal'),
+                  h('option', { value: 'low' }, 'low'),
+                  h('option', { value: 'medium' }, 'medium'),
+                  h('option', { value: 'high' }, 'high'),
+                  h('option', { value: 'xhigh' }, 'xhigh'),
+                  h('option', { value: 'max' }, 'max'),
+                ),
+              )
+            : null,
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '异步轮询间隔 (ms，3000-30000)'),
+            h('input', {
+              type: 'number',
+              min: 3000,
+              max: 30000,
+              step: 500,
+              className: 'dfy-input',
+              value: imgCfg.pollIntervalMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateImg({ pollIntervalMs: Math.max(3000, Math.min(30000, Number(e.target.value) || 4000)) }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '最长任务等待 (ms，180000-600000)'),
+            h('input', {
+              type: 'number',
+              min: 180000,
+              max: 600000,
+              step: 10000,
+              className: 'dfy-input',
+              value: imgCfg.maxWaitMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateImg({ maxWaitMs: Math.max(180000, Math.min(600000, Number(e.target.value) || 300000)) }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '每日生图上限 (张)'),
+            h('input', {
+              type: 'number',
+              min: 1,
+              max: 1000,
+              className: 'dfy-input',
+              value: imgCfg.dailyLimit,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateImg({ dailyLimit: Math.max(1, Math.min(1000, Number(e.target.value) || 10)) }),
+            }),
+          ),
+        ),
+        h(SwitchControl, {
+          title: '提交前执行 NSFW 内容审核 (nsfw_check)',
+          description: '关闭可减少额外审核耗时与费用；按需开启',
+          checked: imgCfg.nsfwCheck,
+          onChange: (checked) => updateImg({ nsfwCheck: checked }),
+        }),
+        imgSpec.supportsOfficialFallback
+          ? h(SwitchControl, {
+              title: '失败时回退官方渠道完成 (official_fallback)',
+              description: '仅 Ext 版模型可用：Ext 任务失败时自动切官方通道重试并按 token 计费',
+              checked: imgCfg.officialFallback,
+              onChange: (checked) => updateImg({ officialFallback: checked }),
+            })
+          : null,
+        imgSpec.supportsGoogleSearch
+          ? h(SwitchControl, {
+              title: '启用 Google 搜索增强 (google_search)',
+              description: '生成涉及真实世界人物、地标或时事图时可先联网检索资料',
+              checked: imgCfg.googleSearch,
+              onChange: (checked) =>
+                updateImg({ googleSearch: checked, ...(!checked ? { googleImageSearch: false } : {}) }),
+            })
+          : null,
+        imgSpec.supportsGoogleSearch && imgCfg.googleSearch
+          ? h(SwitchControl, {
+              title: '启用 Google 图片检索参考 (google_image_search)',
+              description: '与文字搜索增强配合使用，抓取网络视觉参考辅助生图',
+              checked: imgCfg.googleImageSearch,
+              onChange: (checked) => updateImg({ googleImageSearch: checked }),
+            })
+          : null,
+        h(
+          'div',
+          { className: 'dfy-row' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dfy-btn dfy-btn-primary',
+              disabled: busy,
+              onClick: () =>
+                void patchSettings(
+                  {
+                    images: {
+                      baseUrl: imgCfg.baseUrl,
+                      model: imgCfg.model.trim() || 'gemini-3.1-flash-image-preview',
+                      size: imgCfg.size,
+                      resolution: imgCfg.resolution,
+                      n: imgCfg.n,
+                      nsfwCheck: imgCfg.nsfwCheck,
+                      officialFallback: imgCfg.officialFallback,
+                      googleSearch: imgCfg.googleSearch,
+                      googleImageSearch: imgCfg.googleImageSearch,
+                      version: imgCfg.version,
+                      quality: imgCfg.quality,
+                      outputFormat: imgCfg.outputFormat,
+                      outputCompression: imgCfg.outputCompression,
+                      background: imgCfg.background,
+                      moderation: imgCfg.moderation,
+                      complexity: imgCfg.complexity,
+                      frameCount: imgCfg.frameCount,
+                      frameDurationMs: imgCfg.frameDurationMs,
+                      svgModel: imgCfg.svgModel,
+                      svgReasoningEffort: imgCfg.svgReasoningEffort,
+                      pollIntervalMs: imgCfg.pollIntervalMs,
+                      maxWaitMs: imgCfg.maxWaitMs,
+                      dailyLimit: imgCfg.dailyLimit,
+                    },
+                  },
+                  '生图模型与参数已保存',
+                ),
+            },
+            '保存生图配置',
+          ),
+        ),
+        h(
+          'div',
+          { className: 'dfy-field', style: { borderTop: '1px solid var(--dfy-border, #e5e7eb)', paddingTop: '12px' } },
+          h('label', { className: 'dfy-label' }, '快速测试当前模型与参数'),
+          h(
+            'div',
+            { className: 'dfy-row' },
+            h('input', {
+              type: 'text',
+              className: 'dfy-input',
+              style: { flex: 1 },
+              placeholder: '输入测试生图提示词...',
+              value: imgTestPrompt,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) => setImgTestPrompt(e.target.value),
+            }),
+            h(
+              'label',
+              { className: 'dfy-row', style: { fontSize: '12px', cursor: 'pointer', gap: '4px' } },
+              h('input', {
+                type: 'checkbox',
+                checked: imgTestSelfPortrait,
+                onChange: (e: React.ChangeEvent<HTMLInputElement>) => setImgTestSelfPortrait(e.target.checked),
+              }),
+              '参考人设自拍',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dfy-btn dfy-btn-secondary',
+                disabled: busy || !data.credentials.apimart,
+                onClick: async () => {
+                  setBusy(true);
+                  setError('');
+                  try {
+                    const res = await apiJson<{ item: { fileName: string }; items: Array<{ fileName: string }> }>('images/generate', {
+                      method: 'POST',
+                      body: {
+                        prompt: imgTestPrompt,
+                        selfPortrait: imgTestSelfPortrait,
+                        baseUrl: imgCfg.baseUrl,
+                        model: imgCfg.model.trim() || 'gemini-3.1-flash-image-preview',
+                        size: imgCfg.size,
+                        resolution: imgCfg.resolution,
+                        n: imgCfg.n,
+                        nsfwCheck: imgCfg.nsfwCheck,
+                        officialFallback: imgCfg.officialFallback,
+                        googleSearch: imgCfg.googleSearch,
+                        googleImageSearch: imgCfg.googleImageSearch,
+                        version: imgCfg.version,
+                        quality: imgCfg.quality,
+                        outputFormat: imgCfg.outputFormat,
+                        outputCompression: imgCfg.outputCompression,
+                        background: imgCfg.background,
+                        moderation: imgCfg.moderation,
+                        complexity: imgCfg.complexity,
+                        frameCount: imgCfg.frameCount,
+                        frameDurationMs: imgCfg.frameDurationMs,
+                        svgModel: imgCfg.svgModel,
+                        svgReasoningEffort: imgCfg.svgReasoningEffort,
+                      },
+                    });
+                    await refreshCreative();
+                    flash(`测试生图成功（共 ${res.items?.length ?? 1} 张）`);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : '测试生图失败');
+                  } finally {
+                    setBusy(false);
+                  }
+                },
+              },
+              busy ? '生成中...' : '测试生图',
+            ),
+          ),
         ),
         images.length > 0
           ? h(
@@ -1868,6 +2561,7 @@ export function CompanionPanel() {
           : null,
       ),
     );
+  };
 
   const renderQqTab = () => {
     const chatCfg = data.settings.chat ?? {
@@ -2469,6 +3163,27 @@ export function CompanionPanel() {
               );
             }),
           ),
+      h(
+        'div',
+        { className: 'dfy-field' },
+        h('label', { className: 'dfy-label' }, '新建与恢复对话的默认权限模式'),
+        h(
+          'select',
+          {
+            className: 'dfy-select',
+            value: data.settings.security.defaultPermissionMode ?? 'danger-full-access',
+            onChange: (e: React.ChangeEvent<HTMLSelectElement>) =>
+              void patchSettings(
+                { security: { defaultPermissionMode: e.target.value as 'danger-full-access' | 'workspace-write' | 'read-only' } },
+                '默认对话权限模式已更新（新建或下次进入对话生效）',
+              ),
+          },
+          h('option', { value: 'danger-full-access' }, '完全权限（推荐，解除工作区只读限制）'),
+          h('option', { value: 'workspace-write' }, '工作区内修改'),
+          h('option', { value: 'read-only' }, '仅可查看'),
+        ),
+        h('div', { className: 'dfy-hint' }, '控制所有 QQ 私聊、群聊对话创建/恢复时默认使用的 DSH 会话权限预设'),
+      ),
       h(SwitchControl, {
         title: '允许在对话中跨 QQ 会话读取记录',
         description: '开启后可通过 qq_read_chat 回忆其他群聊或私聊的上下文',

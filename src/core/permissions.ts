@@ -105,6 +105,15 @@ const OUTGOING_TOOLS = new Set([
 
 const EXPLORATION_TOOLS = new Set(['web_search', 'web_fetch', 'read_image']);
 
+const LIFE_PROTECTED_TOOLS = new Set([
+  'zeta_settings_update',
+  'settings_update',
+  'plugin_install',
+  'plugin_remove',
+  'plugin_enable',
+  'plugin_disable',
+]);
+
 const TASK_TOOLS = new Set([
   'read',
   'glob',
@@ -132,9 +141,16 @@ export function toolDenial(
   groupSkipped = false,
   actor: 'qq' | 'life' = 'qq',
   reviewedCapability?: OrdinaryToolCapability,
+  options?: { lifeFullAccess?: boolean },
 ): string | undefined {
   if (groupSkipped && (OUTGOING_TOOLS.has(name) || name === 'voice_speak')) {
     return '本轮群聊已决定保持沉默（chat_skip），不再发送 QQ 消息。';
+  }
+  if (actor === 'life' && options?.lifeFullAccess) {
+    if (LIFE_PROTECTED_TOOLS.has(name)) {
+      return '自主生活不能直接修改敏感系统或插件配置，也不能安装或卸载插件。';
+    }
+    return undefined;
   }
   const reviewed = isOrdinaryToolCapability(reviewedCapability) && !isSensitiveTool(name);
   if (!BUSINESS_TOOLS.has(name) && !EXPLORATION_TOOLS.has(name) && !TASK_TOOLS.has(name) && !reviewed) {

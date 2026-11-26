@@ -17,6 +17,7 @@ import type { LifeCoordinator } from '../modules/life.ts';
 import type { MemeManager } from '../modules/memes.ts';
 import type { PersonaPhotoStore } from '../modules/persona-photo.ts';
 import { BUILTIN_VOICE_OPTIONS, synthesizeSpeechToFile } from '../modules/speech.ts';
+import { IMAGE_MODEL_SPECS } from '../shared/image-models.ts';
 import type { QQConnectionStatus } from '../shared/bind-protocol.ts';
 import { ownerRoutes, type Routes } from '../shared/host-routes.ts';
 import { COMPANION_API_PATH } from '../shared/http-paths.ts';
@@ -194,6 +195,7 @@ export function registerCompanionApiRoutes(deps: CompanionApiDeps): () => void {
           life: deps.life.status(),
           speech: deps.runtime.state.speech,
           voices: BUILTIN_VOICE_OPTIONS,
+          imageModels: IMAGE_MODEL_SPECS,
           credentials,
           personaPhoto: photo
             ? { configured: true, filePath: photo.filePath, description: photo.description, updatedAt: photo.updatedAt }
@@ -560,6 +562,59 @@ export function registerCompanionApiRoutes(deps: CompanionApiDeps): () => void {
         return sendJson(res, 200, { items: await deps.images.list() });
       }
 
+      if (subPath === '/images/generate' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const cfg = deps.runtime.state.settings.images;
+        const prompt = typeof body.prompt === 'string' && body.prompt.trim()
+          ? body.prompt.trim()
+          : '一只可爱的橘猫坐在窗台晒太阳，温暖治愈，细腻画风';
+        const apiKey = await deps.runtime.resolveServiceKey('apimart');
+        const generated = await deps.images.generate({
+          apiKey,
+          baseUrl: typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : cfg.baseUrl,
+          model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : cfg.model,
+          prompt,
+          size: typeof body.size === 'string' ? body.size : cfg.size,
+          resolution: (typeof body.resolution === 'string' ? body.resolution : cfg.resolution) as typeof cfg.resolution,
+          n: typeof body.n === 'number' ? body.n : cfg.n,
+          nsfwCheck: typeof body.nsfwCheck === 'boolean' ? body.nsfwCheck : cfg.nsfwCheck,
+          officialFallback: typeof body.officialFallback === 'boolean' ? body.officialFallback : cfg.officialFallback,
+          googleSearch: typeof body.googleSearch === 'boolean' ? body.googleSearch : cfg.googleSearch,
+          googleImageSearch: typeof body.googleImageSearch === 'boolean' ? body.googleImageSearch : cfg.googleImageSearch,
+          version: (body.version === 'flare' || body.version === 'sunburst' ? body.version : cfg.version),
+          quality: (typeof body.quality === 'string' ? body.quality : cfg.quality) as typeof cfg.quality,
+          outputFormat: (typeof body.outputFormat === 'string' ? body.outputFormat : cfg.outputFormat) as typeof cfg.outputFormat,
+          outputCompression: typeof body.outputCompression === 'number' ? body.outputCompression : cfg.outputCompression,
+          background: (typeof body.background === 'string' ? body.background : cfg.background) as typeof cfg.background,
+          moderation: (typeof body.moderation === 'string' ? body.moderation : cfg.moderation) as typeof cfg.moderation,
+          complexity: (typeof body.complexity === 'string' ? body.complexity : cfg.complexity) as typeof cfg.complexity,
+          frameCount: typeof body.frameCount === 'number' ? body.frameCount : cfg.frameCount,
+          frameDurationMs: typeof body.frameDurationMs === 'number' ? body.frameDurationMs : cfg.frameDurationMs,
+          svgModel: typeof body.svgModel === 'string' ? body.svgModel : cfg.svgModel,
+          svgReasoningEffort: (typeof body.svgReasoningEffort === 'string' ? body.svgReasoningEffort : cfg.svgReasoningEffort) as typeof cfg.svgReasoningEffort,
+          selfPortrait: body.selfPortrait === true,
+          personaPhoto: deps.personaPhoto.get(),
+          timeoutMs: cfg.timeoutMs,
+          pollIntervalMs: cfg.pollIntervalMs,
+          maxWaitMs: cfg.maxWaitMs,
+          maxImageBytes: cfg.maxImageBytes,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          item: {
+            fileName: generated.fileName,
+            filePath: generated.filePath,
+            prompt: generated.prompt,
+            selfPortrait: generated.selfPortrait,
+            createdAt: generated.createdAt,
+            size: generated.size,
+            model: generated.model,
+          },
+          items: generated.items,
+          ...(generated.taskId ? { taskId: generated.taskId } : {}),
+        });
+      }
+
       if (subPath === '/deployments' && method === 'GET') {
         return sendJson(res, 200, { items: deps.deployments.list() });
       }
@@ -685,8 +740,12 @@ export function registerCompanionApiRoutes(deps: CompanionApiDeps): () => void {
             }
 
             const memRes =
-              clearKnowledge || clearPeople
-                ? deps.runtime.memory.clearData({ knowledge: clearKnowledge, people: clearPeople })
+              clearKnowledge || clearPeople || clearConversations
+                ? deps.runtime.memory.clearData({
+                    knowledge: clearKnowledge,
+                    people: clearPeople,
+                    conversations: clearConversations,
+                  })
                 : {
                     memoriesCleared: 0,
                     episodesCleared: 0,

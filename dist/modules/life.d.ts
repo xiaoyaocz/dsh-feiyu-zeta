@@ -19,10 +19,13 @@ export declare class LifeCoordinator {
         resolveModel?: (explicit?: {
             provider?: string;
             model?: string;
+            reasoningEffort?: string;
         }) => Promise<{
             provider: string;
             model: string;
+            reasoningEffort?: string;
         } | undefined>;
+        getCwd?: () => string | undefined;
     });
     registerTools(): void;
     start(): void;

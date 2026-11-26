@@ -4,6 +4,7 @@ export * from "./model-resolver.js";
 export * from "./permissions.js";
 export * from "./runtime.js";
 export * from "./session-manager.js";
+export * from "./session-permissions.js";
 export * from "./session-rotator.js";
 export * from "./session-types.js";
 export * from "./state.js";

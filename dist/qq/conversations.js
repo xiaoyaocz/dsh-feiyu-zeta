@@ -46,12 +46,14 @@ export function registerConversationTools(runtime, getManager) {
             const readable = runtime.readableConversation(exec.agent, args.target);
             const limit = Math.max(1, Math.min(20, Math.floor(args.limit ?? 8)));
             const episodes = runtime.memory.listEpisodes({ conversationKey: readable.key, limit });
+            const recentProactive = runtime.memory.listRecentProactiveMessages(readable.key, limit);
             const manager = getManager();
             const markdown = readable.sessionId && manager ? manager.exportMarkdown(readable.scope, readable.peerId) : '';
             return {
                 target: readable.target,
                 title: readable.alias || readable.title,
                 episodes,
+                ...(recentProactive.length ? { recentProactive } : {}),
                 recentSessionExcerpt: markdown ? markdown.slice(-4000) : undefined,
             };
         },

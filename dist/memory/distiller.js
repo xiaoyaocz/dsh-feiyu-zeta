@@ -1,4 +1,4 @@
-import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { BlockAssembler, createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { z } from 'zod';
 const distillOutputSchema = z.object({
     episodeSummary: z.string().trim().max(400).optional(),
@@ -164,22 +164,52 @@ export class MemoryDistiller {
     }
     async resolveRoute() {
         const memCfg = this.options.getSettings().memory;
+        const explicitEffort = memCfg.distillReasoningEffort?.trim() || undefined;
+        let route;
         if (memCfg.distillProvider && memCfg.distillModel) {
-            return { provider: memCfg.distillProvider, model: memCfg.distillModel };
+            route = {
+                provider: memCfg.distillProvider,
+                model: memCfg.distillModel,
+                ...(explicitEffort ? { reasoningEffort: explicitEffort } : {}),
+            };
         }
-        const fallback = await this.options.fallbackRoute?.();
-        if (fallback?.provider && fallback.model) {
-            return { provider: fallback.provider, model: fallback.model };
+        else {
+            const fallback = await this.options.fallbackRoute?.();
+            if (fallback?.provider && fallback.model) {
+                const eff = explicitEffort ?? (fallback.reasoningEffort?.trim() || undefined);
+                route = {
+                    provider: fallback.provider,
+                    model: fallback.model,
+                    ...(eff ? { reasoningEffort: eff } : {}),
+                };
+            }
+            else {
+                try {
+                    const def = this.options.ctx.get('agentDefaultModel')?.currentSelection();
+                    if (def?.provider && def.model) {
+                        route = {
+                            provider: def.provider,
+                            model: def.model,
+                            ...(explicitEffort ? { reasoningEffort: explicitEffort } : {}),
+                        };
+                    }
+                }
+                catch {
+                    // Optional service
+                }
+            }
         }
-        try {
-            const def = this.options.ctx.get('agentDefaultModel')?.currentSelection();
-            if (def?.provider && def.model)
-                return { provider: def.provider, model: def.model };
+        if (!route)
+            return undefined;
+        if (route.reasoningEffort && this.options.sanitizeReasoningEffort) {
+            const valid = await this.options.sanitizeReasoningEffort(route.provider, route.model, route.reasoningEffort).catch(() => route.reasoningEffort);
+            return {
+                provider: route.provider,
+                model: route.model,
+                ...(valid ? { reasoningEffort: valid } : {}),
+            };
         }
-        catch {
-            // Optional service
-        }
-        return undefined;
+        return route;
     }
     async runOne(conversationKey, force = false) {
         if (this.disposed)
@@ -252,6 +282,7 @@ export class MemoryDistiller {
                 for await (const chunk of llm.stream({
                     provider: route.provider,
                     model: route.model,
+                    ...(route.reasoningEffort ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
                     system: DISTILL_SYSTEM_PROMPT,
                     messages: [msg],
                     maxTokens: 1200,
@@ -408,6 +439,7 @@ export class MemoryDistiller {
             for await (const chunk of llm.stream({
                 provider: route.provider,
                 model: route.model,
+                ...(route.reasoningEffort ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
                 system: HANDOVER_SYSTEM_PROMPT,
                 messages: [msg],
                 maxTokens: 900,

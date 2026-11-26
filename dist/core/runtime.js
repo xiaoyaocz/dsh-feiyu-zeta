@@ -8,6 +8,7 @@ import { attachCompanionPrompt } from "../persona/prompt-builder.js";
 import { PLUGIN_ROOT, resolveDshHome, withinPath } from "../shared/utils.js";
 import { DelegationRegistry } from "./delegation.js";
 import { requestAuthority, toolDenial } from "./permissions.js";
+import { ensureSessionPermissionMode } from "./session-permissions.js";
 import { PUBLIC_SPACE, qqConversationKey, spaceDirectory } from "./state.js";
 import { TaskFiles } from "./task-files.js";
 import { ToolCapabilityRegistry } from "./tool-capabilities.js";
@@ -153,8 +154,14 @@ export class CompanionRuntime {
                 if (service?.drainChildren)
                     await service.drainChildren(parent, ids);
             },
-            cwdDenial: (root, cwd) => this.taskFiles.denial(root, 'working_directory', { cd: cwd }),
+            cwdDenial: (root, cwd) => this.isLifeFullAccess(root) || this.authorityFor(root)?.administrator
+                ? undefined
+                : this.taskFiles.denial(root, 'working_directory', { cd: cwd }),
         });
+    }
+    isLifeFullAccess(agent) {
+        return (this.state.settings.life.fullAccess &&
+            (this.isLifeAgent(agent) || this.isLifeAgent(this.delegation.owner(agent))));
     }
     publicFileRoots() {
         return [
@@ -534,7 +541,9 @@ export class CompanionRuntime {
         return allowed ? undefined : '只能读取当前聊天收到的图片、人设图或公共表情/素材图片。';
     }
     denialFor(agent, name, args, signal) {
-        if (this.isLifeAgent(agent) && ['subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents'].includes(name)) {
+        const life = this.isLifeAgent(agent);
+        const lifeFullAccess = this.isLifeFullAccess(agent);
+        if (life && !lifeFullAccess && ['subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents'].includes(name)) {
             return '自主生活保持直接执行，不委派子代理。';
         }
         const delegated = this.delegation.has(agent);
@@ -548,7 +557,6 @@ export class CompanionRuntime {
         if (signal?.aborted || req?.controller.signal.aborted) {
             return '当前回合已停止，不再执行工具。';
         }
-        const life = this.isLifeAgent(agent);
         if (name === 'life_plan_next' && !life)
             return '只有自主生活空间可以使用 life_plan_next';
         if (life && !this.state.settings.life.enabled)
@@ -558,21 +566,21 @@ export class CompanionRuntime {
             ? { ...authority, administrator: false }
             : authority;
         const grant = this.ordinaryTools.evaluate(this.ctx.tools?.get?.(name, agent), args);
-        if (grant?.denial && !current?.administrator)
+        if (grant?.denial && !current?.administrator && !lifeFullAccess)
             return grant.denial;
-        const denial = toolDenial(name, current, !life && req?.group ? req.groupSkipped : false, life ? 'life' : 'qq', grant?.capability);
+        const denial = toolDenial(name, current, !life && req?.group ? req.groupSkipped : false, life ? 'life' : 'qq', grant?.capability, { lifeFullAccess });
         if (denial)
             return denial;
-        if (!current?.administrator && this.taskFiles.handles(name)) {
+        if (!current?.administrator && !lifeFullAccess && this.taskFiles.handles(name)) {
             return this.taskFiles.denial(agent, name, args);
         }
-        if (name === 'inspect_image' && (life || !current?.administrator)) {
+        if (name === 'inspect_image' && ((life && !lifeFullAccess) || (!life && !current?.administrator))) {
             const image = args?.path ?? args?.image;
             if (typeof image === 'string' && /^https?:\/\//iu.test(image))
                 return undefined;
             return this.imageDenial(owner, image);
         }
-        if (name === 'read_image' && (life || !current?.administrator)) {
+        if (name === 'read_image' && ((life && !lifeFullAccess) || (!life && !current?.administrator))) {
             return this.imageDenial(owner, args?.file_path);
         }
         return undefined;
@@ -1105,6 +1113,43 @@ export class CompanionRuntime {
         this.sendChain = task.catch(() => { });
         return task;
     }
+    recordProactiveDelivery(agent, route, mediaKind, summary) {
+        const isLife = this.isLifeAgent(agent);
+        const binding = this.bindingFor(agent);
+        const isManagement = typeof agent === 'object' && agent !== null && this.managementAgents.has(agent);
+        const isCrossChat = !!binding && `${binding.scope}:${binding.peerId}` !== `${route.scope}:${route.peerId}`;
+        if (!isLife && !isCrossChat && !isManagement)
+            return;
+        const cleanSummary = summary.trim().slice(0, 2000);
+        if (!cleanSummary)
+            return;
+        const sourceKind = isLife ? 'life' : isCrossChat ? 'cross-chat' : 'system';
+        const rec = this.memory.recordProactiveMessage({
+            conversationKey: route.key,
+            scope: route.scope,
+            peerId: route.peerId,
+            sourceKind,
+            mediaKind,
+            content: cleanSummary,
+        });
+        const storedConv = this.conversations().find((c) => c.key === route.key || c.target === `${route.scope}:${route.peerId}`);
+        const conversationLabel = storedConv?.alias ||
+            storedConv?.title ||
+            `${route.scope === 'group' ? '群聊' : '私聊'} · ${route.peerId.slice(0, 8)}`;
+        this.memory.recordTurn({
+            conversationKey: route.key,
+            conversationLabel,
+            scope: route.scope,
+            peerId: route.peerId,
+            speakerPersonIds: [],
+            speakerName: this.state.identity.name,
+            userText: isLife ? '(自主生活主动发消息)' : '(跨会话主动发消息)',
+            assistantText: cleanSummary,
+            mood: this.state.identity.mood,
+            occurredAt: rec.sentAt,
+        });
+        this.gateway?.onProactiveSent?.(route.scope, route.peerId, cleanSummary, rec.id);
+    }
     sendText(agent, text, target, signal, opts) {
         this.requireWritable();
         signal = this.deliverySignal(agent, signal);
@@ -1152,10 +1197,13 @@ export class CompanionRuntime {
                 };
             }, requestKey, canonicalTarget);
             this.noteReplyDelivered(agent, actualTarget, outboundText, requestHandle);
+            if (result.reused !== true) {
+                this.recordProactiveDelivery(agent, route, 'text', outboundText);
+            }
             return result;
         });
     }
-    async sendFile(agent, absolutePath, target, signal) {
+    async sendFile(agent, absolutePath, target, signal, opts) {
         this.requireWritable();
         this.validateSendTarget(agent, target, 'file');
         signal = this.deliverySignal(agent, signal);
@@ -1164,28 +1212,33 @@ export class CompanionRuntime {
         return this.serialSend(async () => {
             signal.throwIfAborted();
             const real = realpathSync(absolutePath);
-            const allowedRoots = [
-                ...this.publicFileRoots(),
-                this.taskFiles.artifactsDir,
-                ...this.fileRoots,
-            ].map((r) => {
-                try {
-                    return realpathSync(r);
+            const authority = this.authorityFor(agent);
+            const hasFullAccess = this.isLifeFullAccess(agent) ||
+                (!!authority?.administrator && !!authority.senderId && this.isAdministrator(authority.senderId));
+            if (!hasFullAccess) {
+                const allowedRoots = [
+                    ...this.publicFileRoots(),
+                    this.taskFiles.artifactsDir,
+                    ...this.fileRoots,
+                ].map((r) => {
+                    try {
+                        return realpathSync(r);
+                    }
+                    catch {
+                        return resolve(r);
+                    }
+                });
+                const inputAllowed = this.allowedInputFiles(agent).some((p) => {
+                    try {
+                        return realpathSync(p) === real;
+                    }
+                    catch {
+                        return false;
+                    }
+                });
+                if (!inputAllowed && !allowedRoots.some((r) => withinPath(real, r))) {
+                    throw new Error('文件不在公共素材、当前输入或允许的工作目录内');
                 }
-                catch {
-                    return resolve(r);
-                }
-            });
-            const inputAllowed = this.allowedInputFiles(agent).some((p) => {
-                try {
-                    return realpathSync(p) === real;
-                }
-                catch {
-                    return false;
-                }
-            });
-            if (!inputAllowed && !allowedRoots.some((r) => withinPath(real, r))) {
-                throw new Error('文件不在公共素材、当前输入或允许的工作目录内');
             }
             const ext = extname(real).toLowerCase();
             const kind = ['.wav', '.mp3', '.ogg', '.aac', '.silk', '.amr'].includes(ext)
@@ -1214,6 +1267,19 @@ export class CompanionRuntime {
                 };
             }, requestKey);
             req?.deliveredFiles.add(contentHash);
+            if (receipt.reused !== true) {
+                const mediaKind = opts?.mediaKind ??
+                    (kind === 'speech' ? 'speech' : kind === 'memes' ? 'image' : 'file');
+                const summary = opts?.summary?.trim() ||
+                    (mediaKind === 'speech'
+                        ? `[语音消息: ${basename(real)}]`
+                        : mediaKind === 'meme'
+                            ? `[表情包: ${basename(real)}]`
+                            : mediaKind === 'image'
+                                ? `[图片: ${basename(real)}]`
+                                : `[文件: ${basename(real)}]`);
+                this.recordProactiveDelivery(agent, route, mediaKind, summary);
+            }
             return receipt;
         });
     }
@@ -1245,8 +1311,9 @@ export class CompanionRuntime {
                 exec.signal = AbortSignal.any([exec.signal, reqSignal]);
             return this.delegation.run(exec.agent, exec.name, exec.arguments, async () => {
                 const admin = this.authorityFor(exec.agent);
-                if (this.taskFiles.handles(exec.name) &&
-                    (!admin?.administrator || !admin.senderId || !this.isAdministrator(admin.senderId) || this.isLifeAgent(exec.agent))) {
+                const hasFullFileAccess = this.isLifeFullAccess(exec.agent) ||
+                    (!!admin?.administrator && !!admin.senderId && this.isAdministrator(admin.senderId));
+                if (this.taskFiles.handles(exec.name) && !hasFullFileAccess) {
                     const writable = ['write', 'edit', 'working_directory'].includes(exec.name);
                     const op = new AbortController();
                     const finish = writable ? this.beginWriteOperation(op) : undefined;
@@ -1293,6 +1360,10 @@ export class CompanionRuntime {
                         this.lifeLeases.set(id, { handle, signal: payload.signal });
                     }
                 }
+                const defaultMode = this.isLifeAgent(agent) && this.state.settings.life.fullAccess
+                    ? 'danger-full-access'
+                    : this.state.settings.security.defaultPermissionMode;
+                ensureSessionPermissionMode(this.ctx, agent, defaultMode);
                 if (agent.ctx)
                     this.composeAgent(agent.ctx, agent);
                 await this.waitForMaintenance(payload.signal);

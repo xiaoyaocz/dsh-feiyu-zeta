@@ -113,6 +113,7 @@ export async function bootstrapGateway(options) {
     const manager = new SessionManager(ctx, agentsRegistry, config, logger, runtime.dataDir);
     manager.questionChannel = questionChannel;
     manager.approvalChannel = approvalChannel;
+    manager.getDefaultPermissionMode = () => runtime.state.settings.security.defaultPermissionMode;
     const rotator = new SessionRotator({
         runtime,
         manager,
@@ -204,6 +205,19 @@ export async function bootstrapGateway(options) {
             });
         },
         mediaRoot,
+        onProactiveSent: (scope, peerId, text, proactiveId) => {
+            if (scope === 'group') {
+                history.push(peerId, {
+                    msgId: `proactive-${proactiveId}`,
+                    senderId: config.appId,
+                    senderName: runtime.state.identity.name,
+                    content: text.slice(0, 300),
+                    timestamp: Date.now(),
+                    mentionedBot: false,
+                    isBot: true,
+                });
+            }
+        },
     }, config.appId);
     outbound.start();
     const wireBot = (bot, epoch, customIntents) => {

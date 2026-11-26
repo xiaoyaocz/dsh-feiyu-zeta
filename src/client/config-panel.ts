@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BIND_CONFIG_PATH } from '../shared/bind-protocol.ts';
-import { ModelSelect, type ModelOptionItem } from './model-select.ts';
+import { ModelSelect, ReasoningEffortSelect, type ModelOptionItem } from './model-select.ts';
 import { apiJson } from './settings-draft.ts';
 import { SwitchControl } from './styles.ts';
 
@@ -13,6 +13,7 @@ interface PluginConfigState {
   historyLimit: number;
   provider?: string;
   model?: string;
+  reasoningEffort?: string;
   preset?: string;
   groupPrompt?: string;
   directPrompt?: string;
@@ -35,7 +36,7 @@ interface PluginConfigState {
 
 export function ConfigPanel(props: {
   models?: ModelOptionItem[];
-  defaultModel?: { provider: string; model: string };
+  defaultModel?: { provider: string; model: string; reasoningEffort?: string };
   presets?: Array<{ id: string; name?: string }>;
 }) {
   const [cfg, setCfg] = useState<PluginConfigState | null>(null);
@@ -212,7 +213,18 @@ export function ConfigPanel(props: {
         model: cfg.model || '',
         models: props.models ?? [],
         defaultModel: props.defaultModel,
-        onChange: (provider, model) => setCfg({ ...cfg, provider, model }),
+        currentReasoningEffort: cfg.reasoningEffort || '',
+        onReasoningEffortChange: (effort) => setCfg((prev) => (prev ? { ...prev, reasoningEffort: effort } : prev)),
+        onChange: (provider, model) => setCfg((prev) => (prev ? { ...prev, provider, model } : prev)),
+      }),
+      h(ReasoningEffortSelect, {
+        label: 'QQ 主对话思考等级',
+        provider: cfg.provider || '',
+        model: cfg.model || '',
+        reasoningEffort: cfg.reasoningEffort || '',
+        models: props.models ?? [],
+        defaultModel: props.defaultModel,
+        onChange: (effort) => setCfg((prev) => (prev ? { ...prev, reasoningEffort: effort } : prev)),
       }),
       h(
         'div',

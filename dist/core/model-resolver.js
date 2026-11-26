@@ -4,6 +4,32 @@ import yaml from 'js-yaml';
 import { findProfileEntryValue } from "../setup/persist.js";
 import { getProfileDir, resolveDshHome } from "../shared/utils.js";
 const PREFERRED_PROVIDERS = ['deepseek-account', 'deepseek-official', 'deepseek'];
+function normalizeReasoning(raw) {
+    if (!raw || typeof raw !== 'object')
+        return undefined;
+    const obj = raw;
+    if (!Array.isArray(obj.efforts))
+        return undefined;
+    const efforts = [];
+    for (const item of obj.efforts) {
+        if (!item || typeof item !== 'object')
+            continue;
+        const e = item;
+        if (typeof e.id === 'string' && e.id.trim()) {
+            efforts.push({
+                id: e.id.trim(),
+                name: typeof e.name === 'string' && e.name.trim() ? e.name.trim() : e.id.trim(),
+                ...(typeof e.description === 'string' && e.description.trim() ? { description: e.description.trim() } : {}),
+            });
+        }
+    }
+    const defaultEffort = typeof obj.defaultEffort === 'string' && obj.defaultEffort.trim()
+        ? obj.defaultEffort.trim()
+        : undefined;
+    if (!efforts.length && !defaultEffort)
+        return undefined;
+    return { efforts, ...(defaultEffort ? { defaultEffort } : {}) };
+}
 export class PrefsStore {
     filePath;
     logger;
@@ -43,7 +69,12 @@ export class PrefsStore {
         return this.data.overrides[key];
     }
     setOverride(key, route) {
-        this.data.overrides[key] = route;
+        const clean = {
+            provider: route.provider,
+            model: route.model,
+            ...(route.reasoningEffort?.trim() ? { reasoningEffort: route.reasoningEffort.trim() } : {}),
+        };
+        this.data.overrides[key] = clean;
         this.save();
     }
     clearOverride(key) {
@@ -99,7 +130,10 @@ function readSettingsFileModels() {
             if (!defaultRoute) {
                 const def = parsed['agent-default-model'];
                 if (typeof def?.provider === 'string' && def.provider && typeof def?.model === 'string' && def.model) {
-                    defaultRoute = { provider: def.provider, model: def.model };
+                    const effort = typeof def.reasoningEffort === 'string' && def.reasoningEffort.trim()
+                        ? def.reasoningEffort.trim()
+                        : undefined;
+                    defaultRoute = { provider: def.provider, model: def.model, ...(effort ? { reasoningEffort: effort } : {}) };
                 }
             }
             const llmPiAi = parsed['llm-pi-ai'];
@@ -139,6 +173,10 @@ export class ModelResolver {
     get sharedKey() {
         return sharedPreferencesKey(this.config.appId);
     }
+    get configuredEffort() {
+        const raw = this.config.reasoningEffort?.trim();
+        return raw || undefined;
+    }
     readHostDefaultService(targetCtx) {
         if (!targetCtx)
             return undefined;
@@ -146,7 +184,10 @@ export class ModelResolver {
             const svc = targetCtx.get('agentDefaultModel');
             const def = svc?.currentSelection?.();
             if (def?.provider && def?.model) {
-                return { provider: def.provider, model: def.model };
+                const effort = typeof def.reasoningEffort === 'string' && def.reasoningEffort.trim()
+                    ? def.reasoningEffort.trim()
+                    : undefined;
+                return { provider: def.provider, model: def.model, ...(effort ? { reasoningEffort: effort } : {}) };
             }
         }
         catch {
@@ -166,56 +207,151 @@ export class ModelResolver {
         if (profileDir) {
             const entry = findProfileEntryValue(profileDir, 'agent-default-model');
             if (typeof entry?.provider === 'string' && entry.provider && typeof entry?.model === 'string' && entry.model) {
-                return { provider: entry.provider, model: entry.model };
+                const effort = typeof entry.reasoningEffort === 'string' && entry.reasoningEffort.trim()
+                    ? entry.reasoningEffort.trim()
+                    : undefined;
+                return { provider: entry.provider, model: entry.model, ...(effort ? { reasoningEffort: effort } : {}) };
             }
         }
         return undefined;
     }
+    applyConfigEffort(route) {
+        const effort = this.configuredEffort ?? route.reasoningEffort;
+        return {
+            provider: route.provider,
+            model: route.model,
+            ...(effort ? { reasoningEffort: effort } : {}),
+        };
+    }
     getEffectiveRoute(_sessionKey) {
         const override = this.prefs.getOverride(this.sharedKey);
-        if (override)
-            return override;
-        if (this.config.provider && this.config.model) {
-            return { provider: this.config.provider, model: this.config.model };
+        if (override) {
+            const eff = override.reasoningEffort?.trim();
+            return {
+                provider: override.provider,
+                model: override.model,
+                ...(eff ? { reasoningEffort: eff } : {}),
+            };
         }
-        return this.getHostDefault();
+        if (this.config.provider?.trim() && this.config.model?.trim()) {
+            return this.applyConfigEffort({
+                provider: this.config.provider.trim(),
+                model: this.config.model.trim(),
+            });
+        }
+        const hostDefault = this.getHostDefault();
+        return hostDefault ? this.applyConfigEffort(hostDefault) : undefined;
     }
     getResumeRoute(_sessionKey) {
-        const override = this.prefs.getOverride(this.sharedKey);
-        if (override)
-            return override;
-        if (this.config.provider && this.config.model) {
-            return { provider: this.config.provider, model: this.config.model };
+        return this.getEffectiveRoute(_sessionKey);
+    }
+    async resolveModelReasoning(provider, model, signal) {
+        if (!provider || !model)
+            return { known: false };
+        try {
+            const llm = this.ctx.get('llm');
+            if (llm?.resolveModelInfo) {
+                const info = await llm.resolveModelInfo(provider, model, signal);
+                return { known: true, reasoning: normalizeReasoning(info?.reasoning) };
+            }
         }
-        return this.getHostDefault();
+        catch {
+            // Fallback to modelCatalog below
+        }
+        try {
+            const ctrl = this.ctx.sessionController;
+            if (ctrl?.modelCatalog) {
+                const catalog = await ctrl.modelCatalog();
+                const group = catalog.groups?.find((g) => g.id === provider);
+                const found = group?.models?.find((m) => m.id === model);
+                if (found) {
+                    return { known: true, reasoning: normalizeReasoning(found.reasoning) };
+                }
+            }
+        }
+        catch {
+            // Ignore optional catalog error
+        }
+        return { known: false };
+    }
+    async sanitizeReasoningEffort(provider, model, effort, signal) {
+        const trimmed = effort?.trim();
+        if (!trimmed)
+            return undefined;
+        const { known, reasoning } = await this.resolveModelReasoning(provider, model, signal);
+        if (!known)
+            return trimmed;
+        if (reasoning?.efforts.some((e) => e.id === trimmed)) {
+            return trimmed;
+        }
+        this.logger.warn(`模型 ${provider}:${model} 不支持思考等级 "${trimmed}"，已回退默认`);
+        return undefined;
     }
     async resolveDefaultRoute() {
         if (this.config.provider?.trim() && this.config.model?.trim()) {
-            return { provider: this.config.provider.trim(), model: this.config.model.trim() };
+            return this.applyConfigEffort({
+                provider: this.config.provider.trim(),
+                model: this.config.model.trim(),
+            });
         }
         const hostDefault = this.getHostDefault();
         if (hostDefault)
-            return hostDefault;
+            return this.applyConfigEffort(hostDefault);
+        try {
+            const ctrl = this.ctx.sessionController;
+            const catDefault = (await ctrl?.modelCatalog?.())?.default;
+            if (catDefault?.provider && catDefault?.model) {
+                return this.applyConfigEffort({
+                    provider: catDefault.provider,
+                    model: catDefault.model,
+                    ...(typeof catDefault.reasoningEffort === 'string' && catDefault.reasoningEffort.trim()
+                        ? { reasoningEffort: catDefault.reasoningEffort.trim() }
+                        : {}),
+                });
+            }
+        }
+        catch {
+            // Fallback below
+        }
         const models = await this.listModels();
         const candidates = models.filter((m) => !/embed|tts|whisper|asr|rerank/i.test(m.id));
         for (const preferred of PREFERRED_PROVIDERS) {
             const hit = candidates.find((m) => m.provider === preferred || m.provider.includes(preferred));
             if (hit)
-                return { provider: hit.provider, model: hit.id };
+                return this.applyConfigEffort({ provider: hit.provider, model: hit.id });
         }
         const first = candidates[0] ?? models[0];
         if (first)
-            return { provider: first.provider, model: first.id };
-        return readSettingsFileModels().defaultRoute;
+            return this.applyConfigEffort({ provider: first.provider, model: first.id });
+        const fileDefault = readSettingsFileModels().defaultRoute;
+        return fileDefault ? this.applyConfigEffort(fileDefault) : undefined;
     }
     async resolveEffectiveRoute(sessionKey, explicit) {
+        let base;
         if (explicit?.provider?.trim() && explicit?.model?.trim()) {
-            return { provider: explicit.provider.trim(), model: explicit.model.trim() };
+            base = {
+                provider: explicit.provider.trim(),
+                model: explicit.model.trim(),
+                ...(explicit.reasoningEffort?.trim() ? { reasoningEffort: explicit.reasoningEffort.trim() } : {}),
+            };
         }
-        const syncRoute = this.getEffectiveRoute(sessionKey);
-        if (syncRoute)
-            return syncRoute;
-        return this.resolveDefaultRoute();
+        else {
+            const resolved = this.getEffectiveRoute(sessionKey) ?? await this.resolveDefaultRoute();
+            if (!resolved)
+                return undefined;
+            const explicitEffort = explicit?.reasoningEffort?.trim();
+            base = {
+                provider: resolved.provider,
+                model: resolved.model,
+                ...(explicitEffort ? { reasoningEffort: explicitEffort } : resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+            };
+        }
+        const validEffort = await this.sanitizeReasoningEffort(base.provider, base.model, base.reasoningEffort);
+        return {
+            provider: base.provider,
+            model: base.model,
+            ...(validEffort ? { reasoningEffort: validEffort } : {}),
+        };
     }
     async resolveVisionRoute(explicit) {
         if (explicit?.provider?.trim() && explicit?.model?.trim()) {
@@ -227,7 +363,7 @@ export class ModelResolver {
             return { provider: imgModel.provider, model: imgModel.id };
         const fallback = await this.resolveDefaultRoute();
         if (fallback && await this.supportsImages(fallback.provider, fallback.model)) {
-            return fallback;
+            return { provider: fallback.provider, model: fallback.model };
         }
         return undefined;
     }
@@ -268,8 +404,50 @@ export class ModelResolver {
         return readSettingsFileModels().providers;
     }
     async listModels() {
+        const modalitiesByKey = new Map();
         try {
             const llm = this.ctx.get('llm');
+            // 1. Prefer sessionController.modelCatalog() when available because it already has reasoning metadata
+            const ctrl = this.ctx.sessionController;
+            if (llm?.listProviders && llm.listModels) {
+                for (const provider of this.listProviders()) {
+                    try {
+                        const rawList = await llm.listModels(provider);
+                        for (const m of rawList) {
+                            if (m.inputModalities) {
+                                modalitiesByKey.set(`${provider}:${m.id}`, m.inputModalities);
+                            }
+                        }
+                    }
+                    catch {
+                        // Ignore per-provider lookup errors
+                    }
+                }
+            }
+            if (ctrl?.modelCatalog) {
+                try {
+                    const catalog = await ctrl.modelCatalog();
+                    const catEntries = [];
+                    for (const g of catalog.groups ?? []) {
+                        for (const m of g.models ?? []) {
+                            const reasoning = normalizeReasoning(m.reasoning);
+                            catEntries.push({
+                                provider: g.id,
+                                id: m.id,
+                                name: m.name || m.id,
+                                inputModalities: modalitiesByKey.get(`${g.id}:${m.id}`),
+                                ...(reasoning ? { reasoning } : {}),
+                                reasoningKnown: true,
+                            });
+                        }
+                    }
+                    if (catEntries.length > 0)
+                        return catEntries;
+                }
+                catch {
+                    // Fallback to llm runtime below
+                }
+            }
             if (llm?.listProviders && llm.listModels) {
                 const entries = [];
                 for (const provider of this.listProviders()) {
@@ -288,8 +466,25 @@ export class ModelResolver {
                         this.logger.debug(`listModels(${provider}) failed: ${err instanceof Error ? err.message : String(err)}`);
                     }
                 }
-                if (entries.length > 0)
+                if (entries.length > 0) {
+                    if (llm.resolveModelInfo) {
+                        const resolveInfo = llm.resolveModelInfo.bind(llm);
+                        const CONCURRENCY = 6;
+                        for (let i = 0; i < entries.length; i += CONCURRENCY) {
+                            const slice = entries.slice(i, i + CONCURRENCY);
+                            await Promise.allSettled(slice.map(async (entry) => {
+                                const info = await resolveInfo(entry.provider, entry.id);
+                                entry.reasoningKnown = true;
+                                const reasoning = normalizeReasoning(info?.reasoning);
+                                if (reasoning)
+                                    entry.reasoning = reasoning;
+                                if (Array.isArray(info?.inputModalities))
+                                    entry.inputModalities = info.inputModalities;
+                            }));
+                        }
+                    }
                     return entries;
+                }
             }
         }
         catch {

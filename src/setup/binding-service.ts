@@ -136,6 +136,7 @@ export class BindingService {
     if (typeof rawPatch.historyLimit === 'number') patch.historyLimit = rawPatch.historyLimit;
     if (typeof rawPatch.provider === 'string') patch.provider = rawPatch.provider.trim();
     if (typeof rawPatch.model === 'string') patch.model = rawPatch.model.trim();
+    if (typeof rawPatch.reasoningEffort === 'string') patch.reasoningEffort = rawPatch.reasoningEffort.trim();
     if (typeof rawPatch.preset === 'string') patch.preset = rawPatch.preset.trim();
     if (typeof rawPatch.groupPrompt === 'string') patch.groupPrompt = rawPatch.groupPrompt;
     if (typeof rawPatch.directPrompt === 'string') patch.directPrompt = rawPatch.directPrompt;

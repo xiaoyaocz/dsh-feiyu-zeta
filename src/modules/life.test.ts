@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ConfigSchema } from '../config.ts';
 import { CompanionRuntime } from '../core/runtime.ts';
+import { SessionManager } from '../core/session-manager.ts';
 import { CompanionState } from '../core/state.ts';
 import { MemoryEngine } from '../memory/engine.ts';
 import { LifeCoordinator } from './life.ts';
@@ -352,6 +353,163 @@ describe('modules/life', () => {
           new AbortController().signal,
         ),
       ).rejects.toThrow('排除');
+    } finally {
+      harness.memory.close();
+    }
+  });
+
+  it('initializes danger-full-access on life and QQ sessions once without overriding manual changes', async () => {
+    const eventsBySession = new Map<string, Array<{ type: string; data: Record<string, unknown> }>>();
+    const makeAgent = (id: string) => {
+      const evs = eventsBySession.get(id) ?? [
+        { type: 'permission/preset', data: { preset: 'workspace-write' } },
+        { type: 'sandbox/mode', data: { mode: 'workspace-write' } },
+      ];
+      eventsBySession.set(id, evs);
+      return {
+        id,
+        status: 'idle',
+        session: {
+          id,
+          snapshotEvents: () => evs,
+          append: (type: string, data: Record<string, unknown>) => {
+            if (type === 'permission/preset' || type === 'sandbox/mode') evs.push({ type, data });
+            if (type === 'user/message') return undefined;
+          },
+        },
+        followup() {
+          evs.push(
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '探索完毕' }] } } },
+            { type: 'turn/end', data: { turn: 1, reason: { kind: 'stop' } } },
+          );
+        },
+        cancel() {},
+        async whenIdle() {},
+      };
+    };
+
+    const harness = await createTestHarness({
+      agentsRegistry: {
+        get: () => undefined,
+        resume: async () => { throw new Error('missing'); },
+        create: async (opts: { sessionId: string }) => {
+          const agent = makeAgent(opts.sessionId);
+          return { agent, dispose: async () => {} };
+        },
+      },
+      selectModel: async () => ({ selected: undefined }),
+    });
+
+    try {
+      const life = new LifeCoordinator({
+        ctx: harness.ctx,
+        runtime: harness.runtime,
+        logger: silentLogger,
+        composeSetup: async () => ({}),
+        resolveModel: async () => ({ provider: 'deepseek-account', model: 'deepseek-flash' }),
+      });
+
+      const res = await life.wakeNow('高权限测试');
+      expect(res.started).toBe(true);
+      const lifeEvs = eventsBySession.get(res.sessionId!)!;
+      expect(lifeEvs.filter((e) => e.type === 'permission/preset').pop()?.data).toEqual({ preset: 'danger-full-access' });
+      expect(lifeEvs.filter((e) => e.type === 'sandbox/mode').pop()?.data).toEqual({ mode: 'danger-full-access' });
+
+      // Simulate manual UI switch on the live session; subsequent getOrCreate / wake must not clobber it
+      lifeEvs.push(
+        { type: 'permission/preset', data: { preset: 'workspace-write' } },
+        { type: 'sandbox/mode', data: { mode: 'workspace-write' } },
+      );
+
+      const manager = new SessionManager(harness.ctx, (harness.ctx as unknown as { agents: never }).agents, ConfigSchema({}), silentLogger, harness.dataDir);
+      manager.getDefaultPermissionMode = () => harness.state.settings.security.defaultPermissionMode;
+      const qqRec = await manager.getOrCreate('c2c', 'user-1', 'user-1', { scope: 'c2c', targetId: 'user-1' });
+      const qqEvs = eventsBySession.get(qqRec.sessionId)!;
+      expect(qqEvs.filter((e) => e.type === 'permission/preset').pop()?.data).toEqual({ preset: 'danger-full-access' });
+      expect(qqEvs.filter((e) => e.type === 'sandbox/mode').pop()?.data).toEqual({ mode: 'danger-full-access' });
+
+      // Manual UI downgrade on live QQ session stays intact on subsequent getOrCreate
+      qqEvs.push({ type: 'permission/preset', data: { preset: 'read-only' } });
+      await manager.getOrCreate('c2c', 'user-1', 'user-1', { scope: 'c2c', targetId: 'user-1' });
+      expect(qqEvs.filter((e) => e.type === 'permission/preset').pop()?.data).toEqual({ preset: 'read-only' });
+
+      await life.dispose();
+      await manager.disposeAll();
+    } finally {
+      harness.memory.close();
+    }
+  });
+
+  it('persists proactive text and file deliveries into proactive_messages, turn_buffer, and gateway history', async () => {
+    const sentProactive: Array<{ scope: string; peerId: string; text: string; proactiveId: string }> = [];
+    const liveAgent = {
+      id: 'life-proactive-1',
+      status: 'idle',
+      session: { id: 'life-proactive-1', snapshotEvents: () => [] },
+      followup() {},
+      cancel() {},
+      async whenIdle() {},
+    };
+
+    const harness = await createTestHarness({
+      agentsRegistry: {
+        get: (id: string) => (id === 'life-proactive-1' ? liveAgent : undefined),
+        create: async () => { throw new Error('unused'); },
+        resume: async () => { throw new Error('unused'); },
+      },
+    });
+
+    try {
+      await harness.state.patchSettings({
+        life: {
+          enabled: true,
+          fullAccess: true,
+          allowContact: true,
+          contactAllKnown: true,
+          quietStart: 0,
+          quietEnd: 0,
+          dailyContactLimit: 10,
+          contactCooldownMinutes: 5,
+        },
+      });
+      await harness.state.updateLife((cur) => ({ ...cur, sessionId: 'life-proactive-1' }));
+
+      harness.runtime.attachGateway(
+        {
+          manager: { findByAgent: () => undefined, currentSessionIdFor: () => undefined } as never,
+          sender: { sendMarkdown: async () => ({ id: 'msg-p-1' }) },
+          mediaSender: {} as never,
+          sendMediaFile: async () => ({ outcome: 'sent', messageId: 'msg-p-2' }),
+          mediaRoot: harness.dataDir,
+          onProactiveSent: (scope, peerId, text, proactiveId) => {
+            sentProactive.push({ scope, peerId, text, proactiveId });
+          },
+        },
+        'app-1',
+      );
+
+      await harness.state.observeConversation({ appId: 'app-1', scope: 'c2c', peerId: 'friend-1', title: '私聊 · 橙子', active: true });
+      await harness.state.observeConversation({ appId: 'app-1', scope: 'group', peerId: 'group-1', title: '群聊 · 小群', active: true });
+
+      await harness.runtime.sendText(liveAgent, '报个小故障：刚才生图没返回', 'c2c:friend-1', new AbortController().signal);
+      const pendingC2c = harness.memory.listPendingProactiveMessages('qq:app-1:c2c:friend-1');
+      expect(pendingC2c).toHaveLength(1);
+      expect(pendingC2c[0]!.content).toBe('报个小故障：刚才生图没返回');
+      expect(pendingC2c[0]!.sourceKind).toBe('life');
+
+      const sampleImg = join(harness.dataDir, 'dress.png');
+      writeFileSync(sampleImg, Buffer.from('png-bytes'));
+      await harness.runtime.sendFile(liveAgent, sampleImg, 'group:group-1', new AbortController().signal, {
+        mediaKind: 'image',
+        summary: '[发送了自己生成的图片：小蓝鲸裙稿]',
+      });
+
+      const pendingGroup = harness.memory.listPendingProactiveMessages('qq:app-1:group:group-1');
+      expect(pendingGroup).toHaveLength(1);
+      expect(pendingGroup[0]!.mediaKind).toBe('image');
+      expect(pendingGroup[0]!.content).toBe('[发送了自己生成的图片：小蓝鲸裙稿]');
+      expect(sentProactive).toHaveLength(2);
+      expect(harness.memory.stats().pendingTurns).toBe(4);
     } finally {
       harness.memory.close();
     }

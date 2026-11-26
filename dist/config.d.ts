@@ -34,6 +34,7 @@ export interface ImQQBotConfig {
     appSecret: string;
     provider?: string;
     model?: string;
+    reasoningEffort?: string;
     preset?: string;
     cwd?: string;
     requireMention: boolean;

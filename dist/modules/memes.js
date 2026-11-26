@@ -278,7 +278,10 @@ export function registerMemeTools(runtime, manager) {
             const stagingDir = await runtime.directoryFor(exec.agent, 'memes');
             const stagedPath = join(stagingDir, `${Date.now()}-${item.fileName}`);
             await copyFile(item.filePath, stagedPath);
-            const sent = await runtime.sendFile(exec.agent, stagedPath, args.target, exec.signal);
+            const sent = await runtime.sendFile(exec.agent, stagedPath, args.target, exec.signal, {
+                mediaKind: 'meme',
+                summary: `[发送了表情包：${item.caption || item.keywords || item.fileName}]`,
+            });
             return { ok: true, id: item.id, caption: item.caption, ...sent };
         },
     });

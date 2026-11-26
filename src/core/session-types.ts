@@ -39,13 +39,14 @@ export interface DshAgent {
       schemas(agent?: unknown): Array<{ name: string }>;
     };
   };
-  options?: { provider?: string; model?: string };
+  options?: { provider?: string; model?: string; reasoningEffort?: string };
   session: {
     id: string;
     events?: SessionEventLike[];
     snapshotEvents?: () => readonly SessionEventLike[];
+    append?: (type: string, data: unknown) => unknown;
     header?: { agentPreset?: string };
-    requestHeader?: () => { config?: { provider?: string; model?: string } } | undefined;
+    requestHeader?: () => { config?: { provider?: string; model?: string; reasoningEffort?: string } } | undefined;
   };
   followup(message: UserMessage): void;
   cancel(reason: { kind: string }): void;
@@ -116,7 +117,7 @@ export interface SessionRecord {
   createdAt?: number;
   lastActivity: number;
   agentPreset?: string;
-  selectedModel?: { provider: string; model: string };
+  selectedModel?: { provider: string; model: string; reasoningEffort?: string };
   requestSignal?: AbortSignal;
   abortRequest?: () => void;
   requestHandle?: string;
@@ -127,9 +128,11 @@ export interface SessionStatus {
   sessionId?: string;
   provider?: string;
   model?: string;
+  reasoningEffort?: string;
   preset?: string;
   defaultProvider?: string;
   defaultModel?: string;
+  defaultReasoningEffort?: string;
   defaultPreset?: string;
   lastActivity?: number;
   messageCount: number;

@@ -73,6 +73,7 @@ export async function apply(ctx, config) {
             await state.setMoodQuietly({ mood }).catch(() => { });
         },
         fallbackRoute: () => runtime.gateway?.manager.modelResolver.resolveEffectiveRoute('distill'),
+        sanitizeReasoningEffort: (provider, model, effort) => runtime.gateway?.manager.modelResolver.sanitizeReasoningEffort(provider, model, effort) ?? Promise.resolve(effort),
     });
     runtime.distiller = distiller;
     // Register pure companion & service tools
@@ -96,6 +97,7 @@ export async function apply(ctx, config) {
         logger,
         composeSetup: (presetId) => gateway.manager.composeAgentSetup(presetId),
         resolveModel: (explicit) => gateway.manager.modelResolver.resolveEffectiveRoute('life', explicit),
+        getCwd: () => config.cwd,
     });
     life.registerTools();
     const backup = new BackupCoordinator(runtime);

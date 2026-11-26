@@ -927,6 +927,9 @@ export class MemoryEngine {
           DELETE FROM conversation_handovers;
         `);
             }
+            if (options.knowledge || options.conversations) {
+                this.db.db.exec('DELETE FROM proactive_messages;');
+            }
             if (options.people) {
                 peopleCleared = Number(this.db.db.prepare('SELECT COUNT(*) AS c FROM people').get().c ?? 0);
                 groupMembersCleared = Number(this.db.db.prepare('SELECT COUNT(*) AS c FROM group_members').get().c ?? 0);
@@ -952,6 +955,75 @@ export class MemoryEngine {
             // Ignore checkpoint error when idle
         }
         return out;
+    }
+    // ── Proactive Outbound Context Sync ──
+    recordProactiveMessage(input) {
+        const id = `pm_${randomUUID().slice(0, 12)}`;
+        const sentAt = input.sentAt ?? Date.now();
+        const content = input.content.trim().slice(0, 2000);
+        this.db.db
+            .prepare(`INSERT INTO proactive_messages (id, conversation_key, scope, peer_id, source_kind, media_kind, content, delivered_to_session, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+            .run(id, input.conversationKey, input.scope, input.peerId, input.sourceKind, input.mediaKind, content, sentAt);
+        return {
+            id,
+            conversationKey: input.conversationKey,
+            scope: input.scope,
+            peerId: input.peerId,
+            sourceKind: input.sourceKind,
+            mediaKind: input.mediaKind,
+            content,
+            deliveredToSession: false,
+            sentAt,
+        };
+    }
+    mapProactiveRows(rows) {
+        return rows.map((r) => ({
+            id: String(r.id),
+            conversationKey: String(r.conversation_key),
+            scope: r.scope === 'group' ? 'group' : 'c2c',
+            peerId: String(r.peer_id),
+            sourceKind: (r.source_kind === 'cross-chat' || r.source_kind === 'system' ? r.source_kind : 'life'),
+            mediaKind: (['image', 'meme', 'speech', 'file'].includes(String(r.media_kind))
+                ? String(r.media_kind)
+                : 'text'),
+            content: String(r.content ?? ''),
+            deliveredToSession: Boolean(r.delivered_to_session),
+            sentAt: Number(r.sent_at ?? 0),
+        }));
+    }
+    listPendingProactiveMessages(conversationKey, limit = 8) {
+        const capped = Math.max(1, Math.min(20, Math.floor(limit)));
+        const rows = this.db.db
+            .prepare(`SELECT * FROM proactive_messages
+         WHERE conversation_key = ? AND delivered_to_session = 0
+         ORDER BY sent_at DESC
+         LIMIT ?`)
+            .all(conversationKey, capped);
+        return this.mapProactiveRows(rows).reverse();
+    }
+    listRecentProactiveMessages(conversationKey, limit = 8) {
+        const capped = Math.max(1, Math.min(20, Math.floor(limit)));
+        const rows = this.db.db
+            .prepare(`SELECT * FROM proactive_messages
+         WHERE conversation_key = ?
+         ORDER BY sent_at DESC
+         LIMIT ?`)
+            .all(conversationKey, capped);
+        return this.mapProactiveRows(rows).reverse();
+    }
+    markProactiveMessagesDelivered(ids) {
+        if (!ids.length)
+            return 0;
+        return this.db.transaction(() => {
+            const stmt = this.db.db.prepare('UPDATE proactive_messages SET delivered_to_session = 1 WHERE id = ? AND delivered_to_session = 0');
+            let updated = 0;
+            for (const id of ids) {
+                const res = stmt.run(id);
+                updated += Number(res.changes ?? 0);
+            }
+            return updated;
+        });
     }
     stats() {
         const peopleCount = Number(this.db.db.prepare('SELECT COUNT(*) AS c FROM people').get().c ?? 0);

@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { BlockAssembler, createUserMessage, type ContentBlock, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm';
+import { BlockAssembler, createUserMessage, ReasoningEffortId, type ContentBlock, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm';
 import { z } from 'zod';
 import type { Logger } from '../types.ts';
 import type { CompanionSettings } from '../core/state.ts';
@@ -138,7 +138,8 @@ export interface MemoryDistillerOptions {
   logger: Logger;
   getSettings: () => CompanionSettings;
   onMoodChanged?: (mood: string) => Promise<void> | void;
-  fallbackRoute?: () => Promise<{ provider?: string; model?: string } | undefined> | { provider?: string; model?: string } | undefined;
+  fallbackRoute?: () => Promise<{ provider?: string; model?: string; reasoningEffort?: string } | undefined> | { provider?: string; model?: string; reasoningEffort?: string } | undefined;
+  sanitizeReasoningEffort?: (provider: string, model: string, effort?: string) => Promise<string | undefined>;
 }
 
 export class MemoryDistiller {
@@ -208,22 +209,52 @@ export class MemoryDistiller {
     return task;
   }
 
-  private async resolveRoute(): Promise<{ provider: string; model: string } | undefined> {
+  private async resolveRoute(): Promise<{ provider: string; model: string; reasoningEffort?: string } | undefined> {
     const memCfg = this.options.getSettings().memory;
+    const explicitEffort = memCfg.distillReasoningEffort?.trim() || undefined;
+    let route: { provider: string; model: string; reasoningEffort?: string } | undefined;
+
     if (memCfg.distillProvider && memCfg.distillModel) {
-      return { provider: memCfg.distillProvider, model: memCfg.distillModel };
+      route = {
+        provider: memCfg.distillProvider,
+        model: memCfg.distillModel,
+        ...(explicitEffort ? { reasoningEffort: explicitEffort } : {}),
+      };
+    } else {
+      const fallback = await this.options.fallbackRoute?.();
+      if (fallback?.provider && fallback.model) {
+        const eff = explicitEffort ?? (fallback.reasoningEffort?.trim() || undefined);
+        route = {
+          provider: fallback.provider,
+          model: fallback.model,
+          ...(eff ? { reasoningEffort: eff } : {}),
+        };
+      } else {
+        try {
+          const def = (this.options.ctx.get('agentDefaultModel') as DefaultModelServiceLike | undefined)?.currentSelection();
+          if (def?.provider && def.model) {
+            route = {
+              provider: def.provider,
+              model: def.model,
+              ...(explicitEffort ? { reasoningEffort: explicitEffort } : {}),
+            };
+          }
+        } catch {
+          // Optional service
+        }
+      }
     }
-    const fallback = await this.options.fallbackRoute?.();
-    if (fallback?.provider && fallback.model) {
-      return { provider: fallback.provider, model: fallback.model };
+
+    if (!route) return undefined;
+    if (route.reasoningEffort && this.options.sanitizeReasoningEffort) {
+      const valid = await this.options.sanitizeReasoningEffort(route.provider, route.model, route.reasoningEffort).catch(() => route!.reasoningEffort);
+      return {
+        provider: route.provider,
+        model: route.model,
+        ...(valid ? { reasoningEffort: valid } : {}),
+      };
     }
-    try {
-      const def = (this.options.ctx.get('agentDefaultModel') as DefaultModelServiceLike | undefined)?.currentSelection();
-      if (def?.provider && def.model) return { provider: def.provider, model: def.model };
-    } catch {
-      // Optional service
-    }
-    return undefined;
+    return route;
   }
 
   private async runOne(conversationKey: string, force = false): Promise<number> {
@@ -294,6 +325,7 @@ export class MemoryDistiller {
         for await (const chunk of llm.stream({
           provider: route.provider,
           model: route.model,
+          ...(route.reasoningEffort ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
           system: DISTILL_SYSTEM_PROMPT,
           messages: [msg],
           maxTokens: 1200,
@@ -470,6 +502,7 @@ export class MemoryDistiller {
       for await (const chunk of llm.stream({
         provider: route.provider,
         model: route.model,
+        ...(route.reasoningEffort ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
         system: HANDOVER_SYSTEM_PROMPT,
         messages: [msg],
         maxTokens: 900,

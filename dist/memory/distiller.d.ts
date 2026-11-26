@@ -26,10 +26,13 @@ export interface MemoryDistillerOptions {
     fallbackRoute?: () => Promise<{
         provider?: string;
         model?: string;
+        reasoningEffort?: string;
     } | undefined> | {
         provider?: string;
         model?: string;
+        reasoningEffort?: string;
     } | undefined;
+    sanitizeReasoningEffort?: (provider: string, model: string, effort?: string) => Promise<string | undefined>;
 }
 export declare class MemoryDistiller {
     private readonly options;

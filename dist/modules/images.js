@@ -2,6 +2,83 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spaceDirectory } from "../core/state.js";
 import { fetchBinaryWithSafety, sniffImageMediaType } from "../qq/downloader.js";
+import { buildImageGenerationRequestBody, } from "../shared/image-models.js";
+function abortableSleep(ms, signal) {
+    if (ms <= 0)
+        return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(signal.reason ?? new Error('aborted'));
+            return;
+        }
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        timer.unref?.();
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason ?? new Error('aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+function detectImageExtension(bytes, contentType, requestedFormat) {
+    const ct = (contentType || '').toLowerCase();
+    if (ct.includes('svg') || requestedFormat === 'svg') {
+        const head = Buffer.from(bytes.subarray(0, 256)).toString('utf8').trimStart();
+        if (head.startsWith('<svg') || head.startsWith('<?xml') || ct.includes('svg')) {
+            return '.svg';
+        }
+    }
+    const mime = sniffImageMediaType(bytes);
+    if (mime === 'image/jpeg')
+        return '.jpg';
+    if (mime === 'image/webp')
+        return '.webp';
+    if (mime === 'image/gif')
+        return '.gif';
+    if (mime === 'image/png')
+        return '.png';
+    if (ct.includes('gif'))
+        return '.gif';
+    if (ct.includes('jpeg') || ct.includes('jpg'))
+        return '.jpg';
+    if (ct.includes('webp'))
+        return '.webp';
+    return '.png';
+}
+function extractTaskUrls(task) {
+    const urls = [];
+    const result = task.result;
+    const images = (Array.isArray(result?.images) ? result.images : undefined)
+        ?? (Array.isArray(task.images) ? task.images : undefined)
+        ?? (Array.isArray(task.output) ? task.output : undefined);
+    if (images) {
+        for (const entry of images) {
+            if (typeof entry === 'string' && entry.trim()) {
+                urls.push(entry.trim());
+                continue;
+            }
+            if (entry && typeof entry === 'object') {
+                const u = entry.url;
+                if (typeof u === 'string' && u.trim()) {
+                    urls.push(u.trim());
+                }
+                else if (Array.isArray(u)) {
+                    for (const item of u) {
+                        if (typeof item === 'string' && item.trim())
+                            urls.push(item.trim());
+                    }
+                }
+            }
+        }
+    }
+    if (typeof task.url === 'string' && task.url.trim()) {
+        urls.push(task.url.trim());
+    }
+    return [...new Set(urls)];
+}
 export class ImageManager {
     outputDir;
     recordsPath;
@@ -29,7 +106,7 @@ export class ImageManager {
             const files = await readdir(this.outputDir);
             const out = [];
             for (const name of files) {
-                if (!/\.(png|jpg|jpeg|webp)$/i.test(name))
+                if (!/\.(png|jpg|jpeg|webp|gif|svg)$/i.test(name))
                     continue;
                 const p = join(this.outputDir, name);
                 const s = await stat(p).catch(() => undefined);
@@ -46,76 +123,162 @@ export class ImageManager {
     async generate(options) {
         const fetchImpl = options.fetchImpl ?? fetch;
         const base = (options.baseUrl || 'https://api.apimart.ai').replace(/\/+$/, '');
-        const timeoutSignal = AbortSignal.timeout(Math.max(10_000, options.timeoutMs ?? 90_000));
-        const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+        const maxWaitMs = Math.max(30_000, options.maxWaitMs ?? 300_000);
+        const totalTimeoutSignal = AbortSignal.timeout(maxWaitMs + 30_000);
+        const overallSignal = options.signal ? AbortSignal.any([options.signal, totalTimeoutSignal]) : totalTimeoutSignal;
         let finalPrompt = options.prompt.trim();
-        const body = {
-            model: options.model || 'gemini-3.1-flash-image-preview',
-            prompt: finalPrompt,
-            size: options.size || '1:1',
-            n: 1,
-        };
+        const refUrls = [...(options.imageUrls ?? [])];
         if (options.selfPortrait && options.personaPhoto) {
             if (options.personaPhoto.description) {
                 finalPrompt = `${finalPrompt}（保持统一人物外观设定：${options.personaPhoto.description}）`;
-                body.prompt = finalPrompt;
             }
             try {
                 const refBytes = await readFile(options.personaPhoto.filePath);
                 const b64 = refBytes.toString('base64');
-                body.image = `data:${options.personaPhoto.mediaType || 'image/png'};base64,${b64}`;
+                refUrls.unshift(`data:${options.personaPhoto.mediaType || 'image/png'};base64,${b64}`);
             }
             catch {
                 // Ignore unreadable photo ref
             }
         }
+        const requestBody = buildImageGenerationRequestBody({
+            model: options.model || 'gemini-3.1-flash-image-preview',
+            prompt: finalPrompt,
+            size: options.size,
+            resolution: options.resolution,
+            n: options.n,
+            nsfwCheck: options.nsfwCheck,
+            officialFallback: options.officialFallback,
+            googleSearch: options.googleSearch,
+            googleImageSearch: options.googleImageSearch,
+            version: options.version,
+            quality: options.quality,
+            outputFormat: options.outputFormat,
+            outputCompression: options.outputCompression,
+            background: options.background,
+            moderation: options.moderation,
+            complexity: options.complexity,
+            frameCount: options.frameCount,
+            frameDurationMs: options.frameDurationMs,
+            svgModel: options.svgModel,
+            svgReasoningEffort: options.svgReasoningEffort,
+            imageUrls: refUrls,
+        });
+        const reqTimeout = Math.max(10_000, options.timeoutMs ?? 30_000);
+        const submitSignal = AbortSignal.any([overallSignal, AbortSignal.timeout(reqTimeout)]);
         const res = await fetchImpl(`${base}/v1/images/generations`, {
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${options.apiKey}`,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify(body),
-            signal,
+            body: JSON.stringify(requestBody),
+            signal: submitSignal,
         });
         const json = await res.json().catch(() => undefined);
         if (!res.ok) {
-            throw new Error(`生图请求失败: ${json?.error?.message || `HTTP ${res.status}`}`);
+            throw new Error(`生图请求失败: ${json?.error?.message || json?.message || `HTTP ${res.status}`}`);
         }
-        const first = json?.data?.[0];
-        let imgBytes;
-        if (first?.b64_json) {
-            imgBytes = new Uint8Array(Buffer.from(first.b64_json, 'base64'));
+        const entries = Array.isArray(json?.data) ? json.data : [];
+        const taskId = entries.find((item) => typeof item?.task_id === 'string' && item.task_id.trim())?.task_id?.trim();
+        const payloads = [];
+        const maxBytes = Math.max(1024 * 1024, options.maxImageBytes ?? 25 * 1024 * 1024);
+        if (taskId) {
+            const pollIntervalMs = Math.max(500, options.pollIntervalMs ?? 4000);
+            const deadline = Date.now() + maxWaitMs;
+            let taskUrls;
+            while (Date.now() < deadline) {
+                const pollSignal = AbortSignal.any([overallSignal, AbortSignal.timeout(reqTimeout)]);
+                const taskRes = await fetchImpl(`${base}/v1/tasks/${encodeURIComponent(taskId)}`, {
+                    method: 'GET',
+                    headers: {
+                        Authorization: `Bearer ${options.apiKey}`,
+                    },
+                    signal: pollSignal,
+                });
+                const taskJson = await taskRes.json().catch(() => undefined);
+                if (!taskRes.ok) {
+                    throw new Error(`查询生图任务失败: ${taskJson?.error?.message || taskJson?.message || `HTTP ${taskRes.status}`}`);
+                }
+                const task = (taskJson?.data && !Array.isArray(taskJson.data) ? taskJson.data : taskJson);
+                const status = typeof task?.status === 'string' ? task.status.toLowerCase() : '';
+                if (status === 'failed' || status === 'error' || status === 'cancelled') {
+                    const errObj = task?.error;
+                    throw new Error(`生图任务失败: ${errObj?.message || (typeof task?.message === 'string' ? task.message : status)}`);
+                }
+                if (status === 'completed' || status === 'succeeded' || status === 'success') {
+                    taskUrls = task ? extractTaskUrls(task) : [];
+                    break;
+                }
+                await abortableSleep(pollIntervalMs, overallSignal);
+            }
+            if (taskUrls === undefined) {
+                throw new Error(`生图任务等待超时 (task_id=${taskId})`);
+            }
+            if (!taskUrls.length) {
+                throw new Error(`生图任务已完成但未返回图片地址 (task_id=${taskId})`);
+            }
+            for (const imgUrl of taskUrls) {
+                const downloaded = await fetchBinaryWithSafety(imgUrl, {
+                    maxBytes,
+                    timeoutMs: Math.max(30_000, reqTimeout),
+                    signal: overallSignal,
+                    fetchImpl,
+                });
+                payloads.push({ bytes: downloaded.bytes, contentType: downloaded.contentType });
+            }
         }
-        else if (first?.url) {
-            const downloaded = await fetchBinaryWithSafety(first.url, {
-                maxBytes: 25 * 1024 * 1024,
-                timeoutMs: 30_000,
-                signal,
-                fetchImpl,
-            });
-            imgBytes = downloaded.bytes;
+        else {
+            for (const item of entries) {
+                if (item?.b64_json) {
+                    payloads.push({ bytes: new Uint8Array(Buffer.from(item.b64_json, 'base64')) });
+                }
+                else if (item?.url) {
+                    const downloaded = await fetchBinaryWithSafety(item.url, {
+                        maxBytes,
+                        timeoutMs: Math.max(30_000, reqTimeout),
+                        signal: overallSignal,
+                        fetchImpl,
+                    });
+                    payloads.push({ bytes: downloaded.bytes, contentType: downloaded.contentType });
+                }
+            }
         }
-        if (!imgBytes?.byteLength) {
+        if (!payloads.length || !payloads[0]?.bytes.byteLength) {
             throw new Error('生图接口未返回有效图片数据');
         }
-        const mime = sniffImageMediaType(imgBytes);
-        const ext = mime === 'image/jpeg' ? '.jpg' : mime === 'image/webp' ? '.webp' : mime === 'image/gif' ? '.gif' : '.png';
-        const fileName = `img-${Date.now()}${ext}`;
-        const filePath = join(this.outputDir, fileName);
         await mkdir(this.outputDir, { recursive: true });
-        await writeFile(filePath, imgBytes);
-        const record = {
-            fileName,
-            filePath,
-            prompt: finalPrompt.slice(0, 500),
-            selfPortrait: Boolean(options.selfPortrait),
-            createdAt: Date.now(),
-            size: imgBytes.byteLength,
-        };
-        this.records = [record, ...this.records].slice(0, 100);
+        const now = Date.now();
+        const createdItems = [];
+        for (let i = 0; i < payloads.length; i++) {
+            const { bytes, contentType } = payloads[i];
+            if (!bytes.byteLength)
+                continue;
+            const ext = detectImageExtension(bytes, contentType, options.outputFormat);
+            const suffix = payloads.length > 1 ? `-${i + 1}` : '';
+            const fileName = `img-${now}${suffix}${ext}`;
+            const filePath = join(this.outputDir, fileName);
+            await writeFile(filePath, bytes);
+            createdItems.push({
+                fileName,
+                filePath,
+                prompt: finalPrompt.slice(0, 500),
+                selfPortrait: Boolean(options.selfPortrait),
+                createdAt: now + i,
+                size: bytes.byteLength,
+                model: options.model,
+            });
+        }
+        if (!createdItems.length) {
+            throw new Error('生图接口未返回有效图片内容');
+        }
+        this.records = [...createdItems, ...this.records].slice(0, 100);
         await writeFile(this.recordsPath, JSON.stringify(this.records, null, 2), 'utf8').catch(() => { });
-        return record;
+        return {
+            ...createdItems[0],
+            items: createdItems,
+            ...(taskId ? { taskId } : {}),
+        };
     }
 }
 export function registerImageTools(runtime, manager, personaPhoto) {
@@ -124,7 +287,7 @@ export function registerImageTools(runtime, manager, personaPhoto) {
         return;
     tools.register({
         name: 'image_status',
-        description: '查看生图服务当前是否已配置以及最近生成的图片列表。',
+        description: '查看生图服务当前是否已配置、当前模型和默认参数以及最近生成的图片列表。',
         parameters: { type: 'object', properties: {} },
         output: {
             schema: { type: 'object' },
@@ -134,21 +297,30 @@ export function registerImageTools(runtime, manager, personaPhoto) {
             const cred = await runtime.credentialStatus();
             const cfg = runtime.state.settings.images;
             return {
+                enabled: cfg.enabled,
                 configured: cred.apimart,
                 model: cfg.model,
+                baseUrl: cfg.baseUrl,
+                size: cfg.size,
+                resolution: cfg.resolution,
+                outputFormat: cfg.outputFormat,
                 recent: (await manager.list()).slice(0, 10),
             };
         },
     });
     tools.register({
         name: 'image_generate',
-        description: '用文字生成一张图片（支持 selfPortrait=true 基于人设形象图画自拍/自画像）；可选立即发送给对方。',
+        description: '用文字生成图片（支持 selfPortrait=true 基于人设形象图画自拍/自画像）；自动按已配置模型与参数请求并在完成后返回，可选立即发送给对方。',
         parameters: {
             type: 'object',
             properties: {
                 prompt: { type: 'string', description: '画面描述提示词' },
                 selfPortrait: { type: 'boolean', description: '是否参考自己的人设形象图保持同一角色外观' },
-                size: { type: 'string', description: '比例或尺寸，如 1:1 / 16:9 / 3:4' },
+                size: { type: 'string', description: '可选覆盖比例或尺寸，如 auto / 1:1 / 16:9 / 3:4' },
+                resolution: { type: 'string', enum: ['0.5K', '1K', '2K', '4K'], description: '可选覆盖分辨率档位' },
+                quality: { type: 'string', enum: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'], description: '可选覆盖画质（GPT-Image 适用）' },
+                outputFormat: { type: 'string', enum: ['png', 'jpeg', 'webp', 'gif', 'svg'], description: '可选覆盖输出格式（GPT-Image 适用）' },
+                n: { type: 'integer', minimum: 1, maximum: 4, description: '可选覆盖生成张数（1-4）' },
                 send: { type: 'boolean', description: '生成后是否立即发送到当前会话，默认 false' },
                 target: { type: 'string', description: '可选：目标会话 (c2c:<id> 或 group:<id>)' },
             },
@@ -168,15 +340,41 @@ export function registerImageTools(runtime, manager, personaPhoto) {
                 baseUrl: cfg.baseUrl,
                 model: cfg.model,
                 prompt: args.prompt,
-                size: args.size,
+                size: args.size ?? cfg.size,
+                resolution: args.resolution ?? cfg.resolution,
+                n: args.n ?? cfg.n,
+                nsfwCheck: cfg.nsfwCheck,
+                officialFallback: cfg.officialFallback,
+                googleSearch: cfg.googleSearch,
+                googleImageSearch: cfg.googleImageSearch,
+                version: cfg.version,
+                quality: args.quality ?? cfg.quality,
+                outputFormat: args.outputFormat ?? cfg.outputFormat,
+                outputCompression: cfg.outputCompression,
+                background: cfg.background,
+                moderation: cfg.moderation,
+                complexity: cfg.complexity,
+                frameCount: cfg.frameCount,
+                frameDurationMs: cfg.frameDurationMs,
+                svgModel: cfg.svgModel,
+                svgReasoningEffort: cfg.svgReasoningEffort,
                 selfPortrait: args.selfPortrait,
                 personaPhoto: photo,
                 timeoutMs: cfg.timeoutMs,
+                pollIntervalMs: cfg.pollIntervalMs,
+                maxWaitMs: cfg.maxWaitMs,
+                maxImageBytes: cfg.maxImageBytes,
                 signal: exec.signal,
             });
             if (args.send) {
-                const sent = await runtime.sendFile(exec.agent, generated.filePath, args.target, exec.signal);
-                return { ok: true, ...generated, sent };
+                const sent = [];
+                for (const item of generated.items) {
+                    sent.push(await runtime.sendFile(exec.agent, item.filePath, args.target, exec.signal, {
+                        mediaKind: 'image',
+                        summary: `[发送了自己生成的图片：${args.prompt.trim().slice(0, 200)}]`,
+                    }));
+                }
+                return { ok: true, ...generated, sent: sent.length === 1 ? sent[0] : sent };
             }
             return { ok: true, ...generated };
         },

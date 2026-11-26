@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ImQQBotConfig } from '../config.ts';
 import type { ChatScope, Logger, ReplyTarget } from '../types.ts';
 import { ModelResolver, type ModelEntry, type ModelRoute } from './model-resolver.ts';
+import { type SessionPermissionMode } from './session-permissions.ts';
 import type { CompactOutcome, DshAgent, DshAgentRegistry, PresetComposition, PresetEntry, PresetSwitchOutcome, SessionRecord, SessionStatus, TokenUsageStats } from './session-types.ts';
 import type { QuestionChannel } from '../qq/interactions.ts';
 import type { ApprovalChannel } from '../qq/interactions.ts';
@@ -19,6 +20,7 @@ export declare class SessionManager {
     waitForReplies?: (sessionId: string, signal?: AbortSignal) => Promise<void>;
     onComposeAgent?: (agentCtx: Context, agent: DshAgent) => void;
     onBeforeDropSession?: (conversationKey: string) => Promise<void> | void;
+    getDefaultPermissionMode?: () => SessionPermissionMode;
     constructor(ctx: Context, agents: DshAgentRegistry, config: ImQQBotConfig, logger: Logger, dataDir: string);
     private conversationKey;
     private getService;
@@ -29,6 +31,7 @@ export declare class SessionManager {
     private getEffectivePresetByKey;
     listPresets(): Promise<PresetEntry[]>;
     setModelOverride(scope: ChatScope, peerId: string, route: ModelRoute): Promise<void>;
+    setReasoningEffortOverride(scope: ChatScope, peerId: string, effort?: string): Promise<ModelRoute>;
     setPresetOverride(scope: ChatScope, peerId: string, presetId: string): Promise<PresetSwitchOutcome>;
     clearPresetOverride(scope: ChatScope, peerId: string): Promise<PresetSwitchOutcome>;
     clearModelOverride(scope: ChatScope, peerId: string): void;

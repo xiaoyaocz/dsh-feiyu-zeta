@@ -125,6 +125,8 @@ export class BindingService {
             patch.provider = rawPatch.provider.trim();
         if (typeof rawPatch.model === 'string')
             patch.model = rawPatch.model.trim();
+        if (typeof rawPatch.reasoningEffort === 'string')
+            patch.reasoningEffort = rawPatch.reasoningEffort.trim();
         if (typeof rawPatch.preset === 'string')
             patch.preset = rawPatch.preset.trim();
         if (typeof rawPatch.groupPrompt === 'string')

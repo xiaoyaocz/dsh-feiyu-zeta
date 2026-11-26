@@ -14,6 +14,7 @@ export const ConfigSchema = Schema.object({
     appSecret: Schema.string().default('').role('secret').description('QQ 机器人 AppSecret'),
     provider: Schema.string().description('LLM provider'),
     model: Schema.string().description('Model id'),
+    reasoningEffort: Schema.string().default('').description('主对话模型思考等级（留空跟随模型默认）'),
     preset: Schema.string().description('Agent preset id'),
     cwd: Schema.string().description('默认工作目录'),
     requireMention: Schema.boolean().default(false).description('群聊是否只处理 @bot 消息；关闭后可自然旁听并按需回复'),

@@ -1,0 +1,62 @@
+export type ImageModelFamily = 'nano-banana-2.1' | 'gemini-flash-lite' | 'gemini-flash' | 'gpt-image-2.6' | 'gpt-image-2.6-ext' | 'custom';
+export type ImageResolution = '0.5K' | '1K' | '2K' | '4K';
+export type ImageQuality = 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ImageOutputFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'svg';
+export type ImageBackground = 'auto' | 'opaque' | 'transparent';
+export type ImageModeration = 'low' | 'auto';
+export type ImageComplexity = '' | 'low' | 'medium' | 'high';
+export type ImageGptVersion = 'flare' | 'sunburst';
+export type ImageSvgReasoningEffort = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export interface ImageModelSpec {
+    id: string;
+    label: string;
+    group: string;
+    family: ImageModelFamily;
+    description: string;
+    aliases?: readonly string[];
+    sizes: readonly string[];
+    allowExactPixelSize: boolean;
+    resolutions: readonly ImageResolution[];
+    lowercaseResolution: boolean;
+    maxN: number;
+    supportsOfficialFallback: boolean;
+    supportsGoogleSearch: boolean;
+    supportsVersion: boolean;
+    supportsQuality: boolean;
+    supportsOutputFormat: boolean;
+    supportsOutputCompression: boolean;
+    supportsBackground: boolean;
+    supportsModeration: boolean;
+    supportsComplexity: boolean;
+    supportsGifParams: boolean;
+    supportsSvgParams: boolean;
+    svgModelRequired: boolean;
+    gifAndSvgDisallowRefs: boolean;
+}
+export declare const IMAGE_MODEL_SPECS: readonly ImageModelSpec[];
+export declare function resolveImageModelSpec(modelId: string): ImageModelSpec;
+export interface ImageGenerationRequestInput {
+    model: string;
+    prompt: string;
+    size?: string;
+    resolution?: ImageResolution;
+    n?: number;
+    nsfwCheck?: boolean;
+    officialFallback?: boolean;
+    googleSearch?: boolean;
+    googleImageSearch?: boolean;
+    version?: ImageGptVersion;
+    quality?: ImageQuality;
+    outputFormat?: ImageOutputFormat;
+    outputCompression?: number;
+    background?: ImageBackground;
+    moderation?: ImageModeration;
+    complexity?: ImageComplexity;
+    frameCount?: number;
+    frameDurationMs?: number;
+    svgModel?: string;
+    svgReasoningEffort?: ImageSvgReasoningEffort;
+    imageUrls?: readonly string[];
+}
+export declare function buildImageGenerationRequestBody(input: ImageGenerationRequestInput): Record<string, unknown>;
+//# sourceMappingURL=image-models.d.ts.map

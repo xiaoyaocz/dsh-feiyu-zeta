@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import type { Context } from '@deepseek-ai/cordis';
-import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, ReasoningEffortId, type ContentBlock } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type { CompanionRuntime } from '../core/runtime.ts';
+import { ensureSessionPermissionMode, type SessionPermissionMode } from '../core/session-permissions.ts';
 import type { DshAgent, DshAgentHandle, SessionEventLike } from '../core/session-types.ts';
 import type { Logger } from '../types.ts';
 
@@ -65,7 +66,12 @@ export class LifeCoordinator {
         agentPreset?: string;
         setup?: (agentCtx: Context, agent: DshAgent) => Promise<void> | void;
       }>;
-      resolveModel?: (explicit?: { provider?: string; model?: string }) => Promise<{ provider: string; model: string } | undefined>;
+      resolveModel?: (explicit?: {
+        provider?: string;
+        model?: string;
+        reasoningEffort?: string;
+      }) => Promise<{ provider: string; model: string; reasoningEffort?: string } | undefined>;
+      getCwd?: () => string | undefined;
     },
   ) {
     this.options.runtime.lifeContextProvider = () => {
@@ -345,18 +351,19 @@ export class LifeCoordinator {
 
   private async alignAgentModel(
     agent: DshAgent,
-    route: { provider: string; model: string },
+    route: { provider: string; model: string; reasoningEffort?: string },
   ): Promise<void> {
     if (agent.status !== 'idle') return;
     const ctrl = (this.options.ctx as unknown as {
       sessionController?: {
-        selectModel(req: { sessionId: SessionId; provider: string; model: string }): Promise<unknown>;
+        selectModel(req: { sessionId: SessionId; provider: string; model: string; reasoningEffort?: string }): Promise<unknown>;
       };
     }).sessionController;
     await ctrl?.selectModel({
       sessionId: SessionId(agent.session.id),
       provider: route.provider,
       model: route.model,
+      ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
     }).catch(() => {});
   }
 
@@ -364,14 +371,31 @@ export class LifeCoordinator {
     mkdirSync(this.options.runtime.taskFiles.artifactsDir, { recursive: true });
 
     const presetCfg = this.options.runtime.state.settings.life;
+    const targetMode: SessionPermissionMode = presetCfg.fullAccess
+      ? 'danger-full-access'
+      : this.options.runtime.state.settings.security.defaultPermissionMode;
     const route = this.options.resolveModel
-      ? await this.options.resolveModel({ provider: presetCfg.provider, model: presetCfg.model })
+      ? await this.options.resolveModel({
+          provider: presetCfg.provider,
+          model: presetCfg.model,
+          ...(presetCfg.reasoningEffort ? { reasoningEffort: presetCfg.reasoningEffort } : {}),
+        })
       : presetCfg.provider && presetCfg.model
-        ? { provider: presetCfg.provider, model: presetCfg.model }
+        ? {
+            provider: presetCfg.provider,
+            model: presetCfg.model,
+            ...(presetCfg.reasoningEffort ? { reasoningEffort: presetCfg.reasoningEffort } : {}),
+          }
         : undefined;
     if (!route?.provider || !route?.model) {
       throw new Error('未找到可用的对话模型，请先在 DSH 模型设置或下方下拉框中选择模型');
     }
+
+    const agentOptions = {
+      provider: route.provider,
+      model: route.model,
+      ...(route.reasoningEffort ? { reasoningEffort: ReasoningEffortId(route.reasoningEffort) } : {}),
+    };
 
     const registry = this.options.ctx.get('agents') as unknown as {
       get(id: string): DshAgent | undefined;
@@ -382,6 +406,7 @@ export class LifeCoordinator {
     if (this.handle) {
       const stillAlive = registry.get?.(this.handle.agent.session.id);
       if (stillAlive) {
+        ensureSessionPermissionMode(this.options.ctx, stillAlive, targetMode);
         await this.alignAgentModel(stillAlive, route);
         return stillAlive;
       }
@@ -400,6 +425,7 @@ export class LifeCoordinator {
       if (live) {
         if (live.ctx) this.options.runtime.composeAgent(live.ctx, live);
         this.handle = { agent: live, dispose: async () => {} };
+        ensureSessionPermissionMode(this.options.ctx, live, targetMode);
         await this.alignAgentModel(live, route);
         return live;
       }
@@ -407,9 +433,10 @@ export class LifeCoordinator {
         const resumed = await registry.resume({
           resumeSessionId: SessionId(existingId),
           setup: wrapSetup,
-          agentOptions: route,
+          agentOptions,
         });
         this.handle = resumed;
+        ensureSessionPermissionMode(this.options.ctx, resumed.agent, targetMode);
         await this.alignAgentModel(resumed.agent, route);
         return resumed.agent;
       } catch (err) {
@@ -420,16 +447,20 @@ export class LifeCoordinator {
     }
 
     const newId = SessionId(`life-${randomUUID()}`);
+    const lifeCwd = presetCfg.fullAccess
+      ? (this.options.getCwd?.()?.trim() || process.cwd())
+      : this.options.runtime.taskFiles.artifactsDir;
     const created = await registry.create({
       sessionId: newId,
       meta: {
-        cwd: this.options.runtime.taskFiles.artifactsDir,
+        cwd: lifeCwd,
         ...(comp.agentPreset ? { agentPreset: comp.agentPreset } : {}),
       },
-      agentOptions: route,
+      agentOptions,
       setup: wrapSetup,
     });
     this.handle = created;
+    ensureSessionPermissionMode(this.options.ctx, created.agent, targetMode);
     await this.alignAgentModel(created.agent, route);
     await this.options.runtime.state.updateLife((cur) => ({ ...cur, sessionId: created.agent.session.id }));
     return created.agent;

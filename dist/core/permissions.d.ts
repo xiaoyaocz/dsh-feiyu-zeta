@@ -16,5 +16,7 @@ export interface SplitRequestBatchesOptions {
 }
 /** Keep ordinary group messages batched while optionally merging mixed admin/member bursts or isolating each administrator. */
 export declare function splitRequestBatches<T>(items: readonly T[], senderFor: (item: T) => string, isAdministrator: (senderId: string) => boolean, options?: SplitRequestBatchesOptions): T[][];
-export declare function toolDenial(name: string, authority: RequestAuthority | undefined, groupSkipped?: boolean, actor?: 'qq' | 'life', reviewedCapability?: OrdinaryToolCapability): string | undefined;
+export declare function toolDenial(name: string, authority: RequestAuthority | undefined, groupSkipped?: boolean, actor?: 'qq' | 'life', reviewedCapability?: OrdinaryToolCapability, options?: {
+    lifeFullAccess?: boolean;
+}): string | undefined;
 //# sourceMappingURL=permissions.d.ts.map

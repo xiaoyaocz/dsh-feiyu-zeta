@@ -93,6 +93,7 @@ interface GatewayHandle {
         error?: string;
     }>;
     mediaRoot: string;
+    onProactiveSent?: (scope: ChatScope, peerId: string, text: string, proactiveId: string) => void;
 }
 export interface ActiveTurnMeta {
     conversationLabel: string;
@@ -166,6 +167,7 @@ export declare class CompanionRuntime implements ModuleHost {
     readonly taskFiles: TaskFiles;
     readonly delegation: DelegationRegistry;
     constructor(ctx: Context, state: CompanionState, memory: MemoryEngine, appId: string, directory?: string);
+    private isLifeFullAccess;
     private publicFileRoots;
     registerOrdinaryTool(definition: ToolDefinition, capability: OrdinaryToolCapability, check?: OrdinaryToolCheck): () => void;
     attachGateway(gateway: GatewayHandle, appId?: string): void;
@@ -254,10 +256,14 @@ export declare class CompanionRuntime implements ModuleHost {
     private deliverySignal;
     private effect;
     private serialSend;
+    private recordProactiveDelivery;
     sendText(agent: unknown, text: string, target: string | undefined, signal: AbortSignal, opts?: {
         mentionOpenId?: string;
     }): Promise<Record<string, unknown>>;
-    sendFile(agent: unknown, absolutePath: string, target: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>>;
+    sendFile(agent: unknown, absolutePath: string, target: string | undefined, signal: AbortSignal, opts?: {
+        summary?: string;
+        mediaKind?: 'image' | 'meme' | 'speech' | 'file';
+    }): Promise<Record<string, unknown>>;
     install(): void;
 }
 export {};

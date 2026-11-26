@@ -222,6 +222,14 @@ describe('api/routes POST /data/clear', () => {
       tokenCount: 100,
       rotatedAt: Date.now(),
     });
+    h.memory.recordProactiveMessage({
+      conversationKey: 'qq:app-clear-1:group:g1',
+      scope: 'group',
+      peerId: 'g1',
+      sourceKind: 'life',
+      mediaKind: 'text',
+      content: '刚才自主发的消息',
+    });
     await h.state.bind({
       key: 'qq:app-clear-1:group:g1',
       appId: 'app-clear-1',
@@ -266,6 +274,7 @@ describe('api/routes POST /data/clear', () => {
       handoverCount: 0,
     });
     expect(h.memory.listGroupMembers()).toHaveLength(0);
+    expect(h.memory.listPendingProactiveMessages('qq:app-clear-1:group:g1')).toHaveLength(0);
     expect(h.state.conversations()).toHaveLength(0);
     expect(h.state.bindings()).toHaveLength(0);
     expect(h.state.life.summary).toBe('');

@@ -479,9 +479,36 @@ async function processSubBatch(items, scope, peerId, deps, options) {
     }
     const latest = effectiveItems[effectiveItems.length - 1];
     // Format clean, natural message text without robotic prompt boilerplate
+    const pendingProactive = deps.runtime.memory.listPendingProactiveMessages(convKey, 8);
     const lines = [];
+    if (pendingProactive.length > 0) {
+        const timeZone = deps.runtime.state.settings.life.timeZone || 'Asia/Shanghai';
+        const fmtTime = (ts) => {
+            try {
+                return new Intl.DateTimeFormat('zh-CN', {
+                    timeZone,
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                }).format(new Date(ts));
+            }
+            catch {
+                return '';
+            }
+        };
+        const itemsText = pendingProactive
+            .map((p) => {
+            const t = fmtTime(p.sentAt);
+            return `- ${t ? `[${t}] ` : ''}你主动发过：${p.content}`;
+        })
+            .join('\n');
+        lines.push(`（在你收到下面这条消息之前，你刚才主动给这里发过以下消息，对方接下来的回复很可能是针对这些内容说的：\n${itemsText}\n）`);
+    }
     if (scope === 'group') {
-        const excludeIds = new Set(effectiveItems.map((i) => i.msgId));
+        const excludeIds = new Set([
+            ...effectiveItems.map((i) => i.msgId),
+            ...pendingProactive.map((p) => `proactive-${p.id}`),
+        ]);
         const recentContext = deps.history.format(peerId, excludeIds, 8);
         if (recentContext) {
             lines.push(`（刚才群里几句话：\n${recentContext}\n）`);
@@ -535,6 +562,9 @@ async function processSubBatch(items, scope, peerId, deps, options) {
             source: { kind: 'qq-inbound' },
         });
         record.agent.followup(userMessage);
+        if (pendingProactive.length > 0) {
+            deps.runtime.memory.markProactiveMessagesDelivered(pendingProactive.map((p) => p.id));
+        }
         await record.agent.whenIdle();
         const assistantText = await deps.outbound.waitForTurnDelivery(record.sessionId);
         const skipped = deps.runtime.isGroupSkipped(record.agent);

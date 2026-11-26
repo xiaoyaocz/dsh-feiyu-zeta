@@ -51,10 +51,16 @@ describe('core/permissions', () => {
     expect(toolDenial('meme_send', ordinaryAuth, false, 'qq')).toBeUndefined();
     expect(toolDenial('memory_remember', ordinaryAuth, false, 'qq')).toBeUndefined();
 
-    // Sensitive host tools denied for ordinary users and life agent, allowed for admin
+    // Sensitive host tools denied for ordinary users and legacy life agent, allowed for admin
     expect(toolDenial('bash', ordinaryAuth, false, 'qq')).toBeDefined();
     expect(toolDenial('zeta_settings_update', undefined, false, 'life')).toContain('自主生活');
     expect(toolDenial('bash', adminAuth, false, 'qq')).toBeUndefined();
+
+    // Elevated life full-access allows host/plugin tools while still protecting config/plugin lifecycle tools
+    expect(toolDenial('android_devices', undefined, false, 'life', undefined, { lifeFullAccess: true })).toBeUndefined();
+    expect(toolDenial('bash', undefined, false, 'life', undefined, { lifeFullAccess: true })).toBeUndefined();
+    expect(toolDenial('zeta_settings_update', undefined, false, 'life', undefined, { lifeFullAccess: true })).toContain('自主生活');
+    expect(toolDenial('plugin_install', undefined, false, 'life', undefined, { lifeFullAccess: true })).toContain('自主生活');
   });
 
   it('rejects sensitive tool names inside ToolCapabilityRegistry', () => {

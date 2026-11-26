@@ -85,6 +85,8 @@ export async function apply(ctx: Context, config: ImQQBotConfig): Promise<void> 
       await state.setMoodQuietly({ mood }).catch(() => {});
     },
     fallbackRoute: () => runtime.gateway?.manager.modelResolver.resolveEffectiveRoute('distill'),
+    sanitizeReasoningEffort: (provider, model, effort) =>
+      runtime.gateway?.manager.modelResolver.sanitizeReasoningEffort(provider, model, effort) ?? Promise.resolve(effort),
   });
   runtime.distiller = distiller;
 
@@ -111,6 +113,7 @@ export async function apply(ctx: Context, config: ImQQBotConfig): Promise<void> 
     logger,
     composeSetup: (presetId) => gateway.manager.composeAgentSetup(presetId),
     resolveModel: (explicit) => gateway.manager.modelResolver.resolveEffectiveRoute('life', explicit),
+    getCwd: () => config.cwd,
   });
   life.registerTools();
 

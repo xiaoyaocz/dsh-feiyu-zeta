@@ -53,11 +53,13 @@ export interface DshAgent {
     options?: {
         provider?: string;
         model?: string;
+        reasoningEffort?: string;
     };
     session: {
         id: string;
         events?: SessionEventLike[];
         snapshotEvents?: () => readonly SessionEventLike[];
+        append?: (type: string, data: unknown) => unknown;
         header?: {
             agentPreset?: string;
         };
@@ -65,6 +67,7 @@ export interface DshAgent {
             config?: {
                 provider?: string;
                 model?: string;
+                reasoningEffort?: string;
             };
         } | undefined;
     };
@@ -157,6 +160,7 @@ export interface SessionRecord {
     selectedModel?: {
         provider: string;
         model: string;
+        reasoningEffort?: string;
     };
     requestSignal?: AbortSignal;
     abortRequest?: () => void;
@@ -167,9 +171,11 @@ export interface SessionStatus {
     sessionId?: string;
     provider?: string;
     model?: string;
+    reasoningEffort?: string;
     preset?: string;
     defaultProvider?: string;
     defaultModel?: string;
+    defaultReasoningEffort?: string;
     defaultPreset?: string;
     lastActivity?: number;
     messageCount: number;

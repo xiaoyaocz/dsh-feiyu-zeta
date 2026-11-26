@@ -66,6 +66,11 @@ export declare const settingsSchema: z.ZodObject<{
     currentFocus: z.ZodDefault<z.ZodString>;
     security: z.ZodDefault<z.ZodObject<{
         administrators: z.ZodDefault<z.ZodArray<z.ZodString>>;
+        defaultPermissionMode: z.ZodDefault<z.ZodEnum<{
+            "danger-full-access": "danger-full-access";
+            "workspace-write": "workspace-write";
+            "read-only": "read-only";
+        }>>;
     }, z.core.$strict>>;
     chat: z.ZodDefault<z.ZodObject<{
         c2cWaitMs: z.ZodDefault<z.ZodNumber>;
@@ -83,6 +88,7 @@ export declare const settingsSchema: z.ZodObject<{
         distillEveryTurns: z.ZodDefault<z.ZodNumber>;
         distillProvider: z.ZodDefault<z.ZodString>;
         distillModel: z.ZodDefault<z.ZodString>;
+        distillReasoningEffort: z.ZodDefault<z.ZodString>;
         injectMemories: z.ZodDefault<z.ZodNumber>;
         injectEpisodes: z.ZodDefault<z.ZodNumber>;
         injectChars: z.ZodDefault<z.ZodNumber>;
@@ -127,10 +133,65 @@ export declare const settingsSchema: z.ZodObject<{
         enabled: z.ZodDefault<z.ZodBoolean>;
         baseUrl: z.ZodDefault<z.ZodString>;
         model: z.ZodDefault<z.ZodString>;
+        size: z.ZodDefault<z.ZodString>;
         resolution: z.ZodDefault<z.ZodEnum<{
+            "0.5K": "0.5K";
             "1K": "1K";
             "2K": "2K";
             "4K": "4K";
+        }>>;
+        n: z.ZodDefault<z.ZodNumber>;
+        nsfwCheck: z.ZodDefault<z.ZodBoolean>;
+        officialFallback: z.ZodDefault<z.ZodBoolean>;
+        googleSearch: z.ZodDefault<z.ZodBoolean>;
+        googleImageSearch: z.ZodDefault<z.ZodBoolean>;
+        version: z.ZodDefault<z.ZodEnum<{
+            flare: "flare";
+            sunburst: "sunburst";
+        }>>;
+        quality: z.ZodDefault<z.ZodEnum<{
+            auto: "auto";
+            low: "low";
+            medium: "medium";
+            high: "high";
+            xhigh: "xhigh";
+            max: "max";
+        }>>;
+        outputFormat: z.ZodDefault<z.ZodEnum<{
+            png: "png";
+            jpeg: "jpeg";
+            webp: "webp";
+            gif: "gif";
+            svg: "svg";
+        }>>;
+        outputCompression: z.ZodDefault<z.ZodNumber>;
+        background: z.ZodDefault<z.ZodEnum<{
+            auto: "auto";
+            opaque: "opaque";
+            transparent: "transparent";
+        }>>;
+        moderation: z.ZodDefault<z.ZodEnum<{
+            auto: "auto";
+            low: "low";
+        }>>;
+        complexity: z.ZodDefault<z.ZodEnum<{
+            "": "";
+            low: "low";
+            medium: "medium";
+            high: "high";
+        }>>;
+        frameCount: z.ZodDefault<z.ZodNumber>;
+        frameDurationMs: z.ZodDefault<z.ZodNumber>;
+        svgModel: z.ZodDefault<z.ZodString>;
+        svgReasoningEffort: z.ZodDefault<z.ZodEnum<{
+            "": "";
+            low: "low";
+            medium: "medium";
+            high: "high";
+            xhigh: "xhigh";
+            max: "max";
+            none: "none";
+            minimal: "minimal";
         }>>;
         timeoutMs: z.ZodDefault<z.ZodNumber>;
         pollIntervalMs: z.ZodDefault<z.ZodNumber>;
@@ -153,6 +214,7 @@ export declare const settingsSchema: z.ZodObject<{
     }, z.core.$strict>>;
     life: z.ZodDefault<z.ZodObject<{
         enabled: z.ZodDefault<z.ZodBoolean>;
+        fullAccess: z.ZodDefault<z.ZodBoolean>;
         minIntervalMinutes: z.ZodDefault<z.ZodNumber>;
         defaultMinutes: z.ZodDefault<z.ZodNumber>;
         maxMinutes: z.ZodDefault<z.ZodNumber>;
@@ -172,6 +234,7 @@ export declare const settingsSchema: z.ZodObject<{
         contactCooldownMinutes: z.ZodDefault<z.ZodNumber>;
         provider: z.ZodDefault<z.ZodString>;
         model: z.ZodDefault<z.ZodString>;
+        reasoningEffort: z.ZodDefault<z.ZodString>;
         preset: z.ZodDefault<z.ZodString>;
         interests: z.ZodDefault<z.ZodString>;
     }, z.core.$strict>>;
@@ -195,6 +258,7 @@ export declare const settingsSchema: z.ZodObject<{
 }, z.core.$strict>;
 export type CompanionSettings = z.infer<typeof settingsSchema>;
 export type ChatBatchSettings = CompanionSettings['chat'];
+export type ImageSettings = CompanionSettings['images'];
 export type RotationSettings = CompanionSettings['rotation'];
 export declare const defaultSettings: () => CompanionSettings;
 declare const lifeSchema: z.ZodObject<{
@@ -268,6 +332,11 @@ export declare const stateSnapshotSchema: z.ZodObject<{
             currentFocus: z.ZodDefault<z.ZodString>;
             security: z.ZodDefault<z.ZodObject<{
                 administrators: z.ZodDefault<z.ZodArray<z.ZodString>>;
+                defaultPermissionMode: z.ZodDefault<z.ZodEnum<{
+                    "danger-full-access": "danger-full-access";
+                    "workspace-write": "workspace-write";
+                    "read-only": "read-only";
+                }>>;
             }, z.core.$strict>>;
             chat: z.ZodDefault<z.ZodObject<{
                 c2cWaitMs: z.ZodDefault<z.ZodNumber>;
@@ -285,6 +354,7 @@ export declare const stateSnapshotSchema: z.ZodObject<{
                 distillEveryTurns: z.ZodDefault<z.ZodNumber>;
                 distillProvider: z.ZodDefault<z.ZodString>;
                 distillModel: z.ZodDefault<z.ZodString>;
+                distillReasoningEffort: z.ZodDefault<z.ZodString>;
                 injectMemories: z.ZodDefault<z.ZodNumber>;
                 injectEpisodes: z.ZodDefault<z.ZodNumber>;
                 injectChars: z.ZodDefault<z.ZodNumber>;
@@ -329,10 +399,65 @@ export declare const stateSnapshotSchema: z.ZodObject<{
                 enabled: z.ZodDefault<z.ZodBoolean>;
                 baseUrl: z.ZodDefault<z.ZodString>;
                 model: z.ZodDefault<z.ZodString>;
+                size: z.ZodDefault<z.ZodString>;
                 resolution: z.ZodDefault<z.ZodEnum<{
+                    "0.5K": "0.5K";
                     "1K": "1K";
                     "2K": "2K";
                     "4K": "4K";
+                }>>;
+                n: z.ZodDefault<z.ZodNumber>;
+                nsfwCheck: z.ZodDefault<z.ZodBoolean>;
+                officialFallback: z.ZodDefault<z.ZodBoolean>;
+                googleSearch: z.ZodDefault<z.ZodBoolean>;
+                googleImageSearch: z.ZodDefault<z.ZodBoolean>;
+                version: z.ZodDefault<z.ZodEnum<{
+                    flare: "flare";
+                    sunburst: "sunburst";
+                }>>;
+                quality: z.ZodDefault<z.ZodEnum<{
+                    auto: "auto";
+                    low: "low";
+                    medium: "medium";
+                    high: "high";
+                    xhigh: "xhigh";
+                    max: "max";
+                }>>;
+                outputFormat: z.ZodDefault<z.ZodEnum<{
+                    png: "png";
+                    jpeg: "jpeg";
+                    webp: "webp";
+                    gif: "gif";
+                    svg: "svg";
+                }>>;
+                outputCompression: z.ZodDefault<z.ZodNumber>;
+                background: z.ZodDefault<z.ZodEnum<{
+                    auto: "auto";
+                    opaque: "opaque";
+                    transparent: "transparent";
+                }>>;
+                moderation: z.ZodDefault<z.ZodEnum<{
+                    auto: "auto";
+                    low: "low";
+                }>>;
+                complexity: z.ZodDefault<z.ZodEnum<{
+                    "": "";
+                    low: "low";
+                    medium: "medium";
+                    high: "high";
+                }>>;
+                frameCount: z.ZodDefault<z.ZodNumber>;
+                frameDurationMs: z.ZodDefault<z.ZodNumber>;
+                svgModel: z.ZodDefault<z.ZodString>;
+                svgReasoningEffort: z.ZodDefault<z.ZodEnum<{
+                    "": "";
+                    low: "low";
+                    medium: "medium";
+                    high: "high";
+                    xhigh: "xhigh";
+                    max: "max";
+                    none: "none";
+                    minimal: "minimal";
                 }>>;
                 timeoutMs: z.ZodDefault<z.ZodNumber>;
                 pollIntervalMs: z.ZodDefault<z.ZodNumber>;
@@ -355,6 +480,7 @@ export declare const stateSnapshotSchema: z.ZodObject<{
             }, z.core.$strict>>;
             life: z.ZodDefault<z.ZodObject<{
                 enabled: z.ZodDefault<z.ZodBoolean>;
+                fullAccess: z.ZodDefault<z.ZodBoolean>;
                 minIntervalMinutes: z.ZodDefault<z.ZodNumber>;
                 defaultMinutes: z.ZodDefault<z.ZodNumber>;
                 maxMinutes: z.ZodDefault<z.ZodNumber>;
@@ -374,6 +500,7 @@ export declare const stateSnapshotSchema: z.ZodObject<{
                 contactCooldownMinutes: z.ZodDefault<z.ZodNumber>;
                 provider: z.ZodDefault<z.ZodString>;
                 model: z.ZodDefault<z.ZodString>;
+                reasoningEffort: z.ZodDefault<z.ZodString>;
                 preset: z.ZodDefault<z.ZodString>;
                 interests: z.ZodDefault<z.ZodString>;
             }, z.core.$strict>>;

@@ -143,6 +143,20 @@ export class CompanionMemoryDb {
       );
       CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members(app_id, group_openid, last_seen_at DESC);
 
+      CREATE TABLE IF NOT EXISTS proactive_messages (
+        id TEXT PRIMARY KEY,
+        conversation_key TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        peer_id TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        media_kind TEXT NOT NULL DEFAULT 'text',
+        content TEXT NOT NULL,
+        delivered_to_session INTEGER NOT NULL DEFAULT 0,
+        sent_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_proactive_pending
+        ON proactive_messages(conversation_key, delivered_to_session, sent_at ASC);
+
       INSERT OR IGNORE INTO group_members (app_id, group_openid, member_openid, person_id, display_name, last_seen_at)
       SELECT pi.app_id, tb.peer_id, pi.open_id, pi.person_id, COALESCE(p.display_name, pi.raw_name, ''), MAX(tb.occurred_at)
       FROM turn_buffer tb

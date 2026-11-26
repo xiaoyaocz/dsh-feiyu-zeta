@@ -95,6 +95,17 @@ export interface ConversationHandoverRecord {
     rotatedAt: number;
     updatedAt: number;
 }
+export interface ProactiveMessageRecord {
+    id: string;
+    conversationKey: string;
+    scope: 'c2c' | 'group';
+    peerId: string;
+    sourceKind: 'life' | 'cross-chat' | 'system';
+    mediaKind: 'text' | 'image' | 'meme' | 'speech' | 'file';
+    content: string;
+    deliveredToSession: boolean;
+    sentAt: number;
+}
 export interface RecallContext {
     scope: 'c2c' | 'group' | 'life';
     peerId: string;
@@ -224,6 +235,7 @@ export declare class MemoryEngine {
     clearData(options: {
         knowledge?: boolean;
         people?: boolean;
+        conversations?: boolean;
     }): {
         memoriesCleared: number;
         episodesCleared: number;
@@ -232,6 +244,13 @@ export declare class MemoryEngine {
         peopleCleared: number;
         groupMembersCleared: number;
     };
+    recordProactiveMessage(input: Omit<ProactiveMessageRecord, 'id' | 'deliveredToSession' | 'sentAt'> & {
+        sentAt?: number;
+    }): ProactiveMessageRecord;
+    private mapProactiveRows;
+    listPendingProactiveMessages(conversationKey: string, limit?: number): ProactiveMessageRecord[];
+    listRecentProactiveMessages(conversationKey: string, limit?: number): ProactiveMessageRecord[];
+    markProactiveMessagesDelivered(ids: readonly string[]): number;
     stats(): {
         peopleCount: number;
         memoryCount: number;
