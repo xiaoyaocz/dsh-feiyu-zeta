@@ -123,7 +123,7 @@ export const settingsSchema = z.object({
         timeoutMs: 90000,
     }),
     browser: z.object({
-        enabled: z.boolean().default(false),
+        enabled: z.boolean().default(true),
         accountId: z.string().trim().max(100).default(''),
         maxConcurrent: z.number().int().min(1).max(10).default(1),
         maxSessionMs: z.number().int().min(1000).max(600000).default(120000),
@@ -131,7 +131,7 @@ export const settingsSchema = z.object({
         dailyBudgetMs: z.number().int().min(1000).max(86400000).default(600000),
         actionTimeoutMs: z.number().int().min(1000).max(60000).default(20000),
     }).strict().default({
-        enabled: false,
+        enabled: true,
         accountId: '',
         maxConcurrent: 1,
         maxSessionMs: 120000,

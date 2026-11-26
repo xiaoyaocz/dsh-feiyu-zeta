@@ -306,6 +306,20 @@ export function registerCompanionApiRoutes(deps: CompanionApiDeps): () => void {
         const value = body.value === null || body.value === '' ? null : typeof body.value === 'string' ? body.value : undefined;
         if (value === undefined) return sendJson(res, 400, { error: '密钥值无效' });
         await deps.runtime.setCredential(provider, value);
+        if (provider === 'cloudflare' && value) {
+          const cur = deps.runtime.state.settings;
+          const patch: Record<string, unknown> = {};
+          if (!cur.browser.enabled) {
+            patch.browser = { enabled: true };
+          }
+          if (cur.browser.accountId.trim() && cur.deployments.workersSubdomain.trim() && !cur.deployments.enabled) {
+            patch.deployments = { enabled: true };
+          }
+          if (Object.keys(patch).length > 0) {
+            const next = applySettingsPatch(cur, patch);
+            await deps.runtime.state.setSettings(next, { reason: '保存 Cloudflare Token 时自动启用' }).catch(() => {});
+          }
+        }
         return sendJson(res, 200, { ok: true, credentials: await deps.runtime.credentialStatus() });
       }
 

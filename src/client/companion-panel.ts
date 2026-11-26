@@ -2474,8 +2474,15 @@ export function CompanionPanel() {
           ),
           h(
             'span',
-            { className: data.credentials.cloudflare ? 'dfy-badge dfy-badge-ok' : 'dfy-badge dfy-badge-warn' },
-            data.credentials.cloudflare ? 'Token 已配置' : '未配置 Token',
+            {
+              className:
+                data.credentials.cloudflare && data.settings.browser.accountId.trim()
+                  ? 'dfy-badge dfy-badge-ok'
+                  : 'dfy-badge dfy-badge-warn',
+            },
+            data.credentials.cloudflare && data.settings.browser.accountId.trim()
+              ? 'Cloudflare 已就绪'
+              : '未配置 Cloudflare（网页读取自动降级本地抓取）',
           ),
         ),
         h(
@@ -2519,19 +2526,84 @@ export function CompanionPanel() {
             value: apiKeys.cloudflare,
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => setApiKeys({ ...apiKeys, cloudflare: e.target.value }),
           }),
-          h('button', { type: 'button', className: 'dfy-btn dfy-btn-secondary', onClick: () => void saveCredential('cloudflare', apiKeys.cloudflare) }, '保存 Token'),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dfy-btn dfy-btn-secondary',
+              disabled: busy,
+              onClick: async () => {
+                setBusy(true);
+                setError('');
+                try {
+                  if (apiKeys.cloudflare.trim()) {
+                    await apiJson('credential', {
+                      method: 'POST',
+                      body: { provider: 'cloudflare', value: apiKeys.cloudflare.trim() },
+                    });
+                    setApiKeys({ ...apiKeys, cloudflare: '' });
+                  }
+                  const accountId = data.settings.browser.accountId.trim();
+                  const workersSubdomain = data.settings.deployments.workersSubdomain.trim();
+                  await apiJson('settings', {
+                    method: 'PATCH',
+                    body: {
+                      patch: {
+                        browser: { enabled: true, accountId },
+                        deployments: { enabled: Boolean(accountId && workersSubdomain), workersSubdomain },
+                      },
+                    },
+                  });
+                  await refreshState();
+                  flash('Cloudflare Token 与参数已保存');
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : '保存 Cloudflare 配置失败');
+                } finally {
+                  setBusy(false);
+                }
+              },
+            },
+            '保存 Token',
+          ),
           h(
             'button',
             {
               type: 'button',
               className: 'dfy-btn dfy-btn-primary',
-              onClick: () =>
-                void patchSettings({
-                  browser: { enabled: true, accountId: data.settings.browser.accountId },
-                  deployments: { enabled: true, workersSubdomain: data.settings.deployments.workersSubdomain },
-                }),
+              disabled: busy,
+              onClick: async () => {
+                setBusy(true);
+                setError('');
+                try {
+                  if (apiKeys.cloudflare.trim()) {
+                    await apiJson('credential', {
+                      method: 'POST',
+                      body: { provider: 'cloudflare', value: apiKeys.cloudflare.trim() },
+                    });
+                    setApiKeys({ ...apiKeys, cloudflare: '' });
+                  }
+                  await apiJson('settings', {
+                    method: 'PATCH',
+                    body: {
+                      patch: {
+                        browser: { enabled: true, accountId: data.settings.browser.accountId.trim() },
+                        deployments: {
+                          enabled: true,
+                          workersSubdomain: data.settings.deployments.workersSubdomain.trim(),
+                        },
+                      },
+                    },
+                  });
+                  await refreshState();
+                  flash('Cloudflare 配置已保存并启用');
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : '保存 Cloudflare 配置失败');
+                } finally {
+                  setBusy(false);
+                }
+              },
             },
-            '保存参数并启用',
+            '保存配置并启用',
           ),
         ),
         deployments.length > 0

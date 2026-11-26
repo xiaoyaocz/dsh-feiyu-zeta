@@ -131,8 +131,8 @@ export function registerDeploymentTools(runtime, manager) {
             const br = runtime.state.settings.browser;
             const cred = await runtime.credentialStatus();
             return {
-                enabled: dep.enabled,
-                configured: cred.cloudflare && Boolean(br.accountId && dep.workersSubdomain),
+                enabled: dep.enabled || (cred.cloudflare && Boolean(br.accountId.trim() && dep.workersSubdomain.trim())),
+                configured: cred.cloudflare && Boolean(br.accountId.trim() && dep.workersSubdomain.trim()),
                 deployments: manager.list(),
             };
         },
@@ -157,8 +157,9 @@ export function registerDeploymentTools(runtime, manager) {
             runtime.requireWritable();
             const dep = runtime.state.settings.deployments;
             const br = runtime.state.settings.browser;
-            if (!dep.enabled)
-                throw new Error('Cloudflare 临时网页部署未开启');
+            if (!br.accountId.trim() || !dep.workersSubdomain.trim()) {
+                throw new Error('部署临时网页需要配置 Cloudflare Account ID 和 Workers 子域名 (workersSubdomain)');
+            }
             const token = await runtime.resolveServiceKey('cloudflare');
             return manager.deployPage({
                 accountId: br.accountId,
