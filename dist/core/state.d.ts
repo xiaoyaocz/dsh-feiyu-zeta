@@ -642,11 +642,16 @@ interface SettingsWriteOptions extends IdentityWriteContext {
         identity: IdentityView;
     }) => void;
 }
+export declare function isDomainClosedError(err: unknown): boolean;
 export declare class CompanionState {
     private readonly domain;
     private settingsChain;
     private writeChain;
+    private closing;
+    private _closed;
+    private closePromise?;
     private constructor();
+    get closed(): boolean;
     static open(ctx: Context): Promise<CompanionState>;
     get settings(): CompanionSettings;
     get identity(): IdentityView;

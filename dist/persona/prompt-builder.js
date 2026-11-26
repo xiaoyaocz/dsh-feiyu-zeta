@@ -144,23 +144,51 @@ export function buildDynamicContextText(input) {
 export function attachCompanionPrompt(agentCtx, resolveInput) {
     const sp = agentCtx.systemPrompt;
     if (!sp)
-        return;
-    sp.section({
-        name: PERSONA_PREFIX_SECTION,
-        order: 0,
-        complete: true,
-        interpolate: false,
-        text: () => buildSystemPromptText(resolveInput()),
-    });
-    if (typeof sp.suppressRuntimeContext === 'function') {
-        sp.suppressRuntimeContext();
+        return () => { };
+    const disposers = [];
+    let disposed = false;
+    const disposeAll = () => {
+        if (disposed)
+            return;
+        disposed = true;
+        for (const dispose of disposers.splice(0).reverse()) {
+            try {
+                dispose();
+            }
+            catch {
+                // Ignore individual teardown errors
+            }
+        }
+    };
+    try {
+        disposers.push(sp.section({
+            name: PERSONA_PREFIX_SECTION,
+            order: 0,
+            complete: true,
+            interpolate: false,
+            text: () => {
+                const input = resolveInput();
+                return input ? buildSystemPromptText(input) : '';
+            },
+        }));
+        if (typeof sp.suppressRuntimeContext === 'function') {
+            disposers.push(sp.suppressRuntimeContext());
+        }
+        disposers.push(sp.context({
+            name: 'companion:live',
+            order: 100,
+            required: true,
+            interpolate: false,
+            text: () => {
+                const input = resolveInput();
+                return input ? buildDynamicContextText(input) : '';
+            },
+        }));
     }
-    sp.context({
-        name: 'companion:live',
-        order: 100,
-        required: true,
-        interpolate: false,
-        text: () => buildDynamicContextText(resolveInput()),
-    });
+    catch (error) {
+        disposeAll();
+        throw error;
+    }
+    return disposeAll;
 }
 //# sourceMappingURL=prompt-builder.js.map

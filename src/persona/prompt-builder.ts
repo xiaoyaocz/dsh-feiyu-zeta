@@ -192,8 +192,8 @@ export function buildDynamicContextText(input: PromptContextInput): string {
  */
 export function attachCompanionPrompt(
   agentCtx: Context,
-  resolveInput: () => PromptContextInput,
-): void {
+  resolveInput: () => PromptContextInput | undefined,
+): () => void {
   const sp = (agentCtx as unknown as {
     systemPrompt?: {
       section(def: {
@@ -213,25 +213,56 @@ export function attachCompanionPrompt(
       suppressRuntimeContext?(): () => void;
     };
   }).systemPrompt;
-  if (!sp) return;
+  if (!sp) return () => {};
 
-  sp.section({
-    name: PERSONA_PREFIX_SECTION,
-    order: 0,
-    complete: true,
-    interpolate: false,
-    text: () => buildSystemPromptText(resolveInput()),
-  });
+  const disposers: Array<() => void> = [];
+  let disposed = false;
+  const disposeAll = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch {
+        // Ignore individual teardown errors
+      }
+    }
+  };
 
-  if (typeof sp.suppressRuntimeContext === 'function') {
-    sp.suppressRuntimeContext();
+  try {
+    disposers.push(
+      sp.section({
+        name: PERSONA_PREFIX_SECTION,
+        order: 0,
+        complete: true,
+        interpolate: false,
+        text: () => {
+          const input = resolveInput();
+          return input ? buildSystemPromptText(input) : '';
+        },
+      }),
+    );
+
+    if (typeof sp.suppressRuntimeContext === 'function') {
+      disposers.push(sp.suppressRuntimeContext());
+    }
+
+    disposers.push(
+      sp.context({
+        name: 'companion:live',
+        order: 100,
+        required: true,
+        interpolate: false,
+        text: () => {
+          const input = resolveInput();
+          return input ? buildDynamicContextText(input) : '';
+        },
+      }),
+    );
+  } catch (error) {
+    disposeAll();
+    throw error;
   }
 
-  sp.context({
-    name: 'companion:live',
-    order: 100,
-    required: true,
-    interpolate: false,
-    text: () => buildDynamicContextText(resolveInput()),
-  });
+  return disposeAll;
 }

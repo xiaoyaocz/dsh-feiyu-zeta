@@ -38,5 +38,5 @@ export declare function buildDynamicContextText(input: PromptContextInput): stri
 /**
  * Install complete systemPrompt takeover + runtime-context suppression on an Agent's scoped context.
  */
-export declare function attachCompanionPrompt(agentCtx: Context, resolveInput: () => PromptContextInput): void;
+export declare function attachCompanionPrompt(agentCtx: Context, resolveInput: () => PromptContextInput | undefined): () => void;
 //# sourceMappingURL=prompt-builder.d.ts.map

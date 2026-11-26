@@ -150,7 +150,8 @@ export declare class CompanionRuntime implements ModuleHost {
     private readonly requests;
     private readonly securedAgents;
     private readonly promptedAgents;
-    private readonly scopedDisposers;
+    private readonly agentDisposers;
+    private readonly installDisposers;
     private readonly managementAgents;
     private readonly ordinaryTools;
     private readonly lifeLeases;
@@ -162,10 +163,13 @@ export declare class CompanionRuntime implements ModuleHost {
     private qqConfiguration?;
     private maintenanceGate?;
     private restartLock;
+    private _disposed;
     readonly dataDir: string;
     readonly selfSpace = "self:companion";
     readonly taskFiles: TaskFiles;
     readonly delegation: DelegationRegistry;
+    get disposed(): boolean;
+    private get unavailable();
     constructor(ctx: Context, state: CompanionState, memory: MemoryEngine, appId: string, directory?: string);
     private isLifeFullAccess;
     private publicFileRoots;
@@ -186,7 +190,12 @@ export declare class CompanionRuntime implements ModuleHost {
     withMaintenance<T>(work: () => Promise<T>, lockAfter?: boolean, options?: {
         skipDistill?: boolean;
     }): Promise<T>;
+    private trackAgentDisposer;
+    detachAgent(agent: unknown): void;
     composeAgent(agentCtx: Context, agent: DshAgent): void;
+    recomposeLiveAgents(): void;
+    abortActiveRequests(): void;
+    dispose(): void;
     private buildPromptInput;
     bindRecord(record: SessionRecord): Promise<void>;
     private secureAgent;

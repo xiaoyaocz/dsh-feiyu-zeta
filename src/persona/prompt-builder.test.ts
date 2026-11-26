@@ -71,19 +71,26 @@ describe('persona/prompt-builder', () => {
     const recordedContexts: Array<Record<string, unknown>> = [];
     let suppressed = false;
 
+    let disposeCount = 0;
     const fakeCtx = {
       systemPrompt: {
         section(def: Record<string, unknown>) {
           recordedSections.push(def);
-          return () => {};
+          return () => {
+            disposeCount += 1;
+          };
         },
         context(def: Record<string, unknown>) {
           recordedContexts.push(def);
-          return () => {};
+          return () => {
+            disposeCount += 1;
+          };
         },
         suppressRuntimeContext() {
           suppressed = true;
-          return () => {};
+          return () => {
+            disposeCount += 1;
+          };
         },
       },
     };
@@ -104,13 +111,27 @@ describe('persona/prompt-builder', () => {
       },
     };
 
-    attachCompanionPrompt(fakeCtx as never, () => input);
+    let activeInput: PromptContextInput | undefined = input;
+    const dispose = attachCompanionPrompt(fakeCtx as never, () => activeInput);
 
     expect(suppressed).toBe(true);
     expect(recordedSections[0]?.name).toBe('deployment:persona-prefix');
     expect(recordedSections[0]?.complete).toBe(true);
     expect(recordedContexts[0]?.name).toBe('companion:live');
     expect(recordedContexts[0]?.required).toBe(true);
+
+    const sectionTextFn = recordedSections[0]?.text as () => string;
+    const contextTextFn = recordedContexts[0]?.text as () => string;
+    expect(sectionTextFn()).toContain(input.settings.name);
+    expect(contextTextFn()).toContain('冰美式和乌龙茶');
+
+    activeInput = undefined;
+    expect(sectionTextFn()).toBe('');
+    expect(contextTextFn()).toBe('');
+
+    dispose();
+    dispose();
+    expect(disposeCount).toBe(3);
 
     const dynamic = buildDynamicContextText(input);
     expect(dynamic).toContain('冰美式和乌龙茶');

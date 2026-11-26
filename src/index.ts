@@ -53,139 +53,169 @@ export async function apply(ctx: Context, config: ImQQBotConfig): Promise<void> 
   config.appSecret = resolveEnv(config.appSecret, 'QQBOT_SECRET').trim();
 
   const dataDir = resolve(config.zeta?.dataDir || join(resolveDshHome(), 'zeta'));
-  const state = await CompanionState.open(ctx);
-  const memory = new MemoryEngine(join(dataDir, 'memory', 'companion.db'));
-  const runtime = new CompanionRuntime(ctx, state, memory, config.appId || '', dataDir);
+  let state: CompanionState | undefined;
+  let memory: MemoryEngine | undefined;
+  let runtime: CompanionRuntime | undefined;
+  let memes: MemeManager | undefined;
+  let distiller: MemoryDistiller | undefined;
+  let gateway: Awaited<ReturnType<typeof bootstrapGateway>> | undefined;
+  let life: LifeCoordinator | undefined;
+  let bindingService: BindingService | undefined;
+  let shutdownPromise: Promise<void> | undefined;
 
-  runtime.configureQQ(config);
-  runtime.configureAccess(config.access);
-  runtime.install();
-
-  if (typeof (ctx as unknown as { provide?: (k: string, v: unknown) => void }).provide === 'function') {
-    (ctx as unknown as { provide(k: string, v: unknown): void }).provide('projectZeta', runtime);
-  }
-  (ctx as unknown as { projectZeta: CompanionRuntime }).projectZeta = runtime;
-
-  const memes = new MemeManager(dataDir);
-  await memes.init();
-
-  const personaPhoto = await PersonaPhotoStore.open(dataDir);
-  const images = new ImageManager(dataDir);
-  await images.init();
-
-  const deployments = new DeploymentManager(dataDir);
-  await deployments.init();
-
-  const distiller = new MemoryDistiller({
-    ctx,
-    engine: memory,
-    logger,
-    getSettings: () => state.settings,
-    onMoodChanged: async (mood) => {
-      await state.setMoodQuietly({ mood }).catch(() => {});
-    },
-    fallbackRoute: () => runtime.gateway?.manager.modelResolver.resolveEffectiveRoute('distill'),
-    sanitizeReasoningEffort: (provider, model, effort) =>
-      runtime.gateway?.manager.modelResolver.sanitizeReasoningEffort(provider, model, effort) ?? Promise.resolve(effort),
-  });
-  runtime.distiller = distiller;
-
-  // Register pure companion & service tools
-  registerIdentityTools(runtime);
-  registerMemoryTools(runtime);
-  registerSettingsTools(runtime, () => {
-    runtime.configureAccess(config.access);
-  });
-  registerPersonaPhotoTool(runtime, personaPhoto);
-  registerMemeTools(runtime, memes);
-  registerSpeechTools(runtime);
-  registerImageTools(runtime, images, personaPhoto);
-  registerBrowserTools(runtime);
-  registerDeploymentTools(runtime, deployments);
-
-  // Start QQ Gateway (also initializes SessionManager used by Life & API)
-  const gateway = await bootstrapGateway({ ctx, config, runtime, logger });
-
-  // Autonomous Life (uses SessionManager preset/setup composition + pure prompt takeover)
-  const life = new LifeCoordinator({
-    ctx,
-    runtime,
-    logger,
-    composeSetup: (presetId) => gateway.manager.composeAgentSetup(presetId),
-    resolveModel: (explicit) => gateway.manager.modelResolver.resolveEffectiveRoute('life', explicit),
-    getCwd: () => config.cwd,
-  });
-  life.registerTools();
-
-  const backup = new BackupCoordinator(runtime);
-  const bindingService = new BindingService(ctx, config, logger, {
-    onCredentialsChanged: async (appId, appSecret) => {
-      if (appId.trim() && appSecret.trim()) {
-        await gateway.reconnect(appId, appSecret);
-      } else {
-        await gateway.disconnect();
-      }
-    },
-    onConfigChanged: () => {
-      runtime.configureQQ(config);
-      runtime.configureAccess(config.access);
-    },
-    getConnectionStatus: () => gateway.getConnectionStatus(),
-  });
-
-  // Mount owner web routes cleanly inside Cordis webServer + connection scope
-  (ctx as unknown as {
-    inject(deps: string[], fn: (webCtx: Context) => void): () => void;
-  }).inject(['webServer', 'connection'], (webCtx) => {
-    const server = (webCtx as unknown as { webServer?: Routes }).webServer;
-    if (!server) return;
-    webCtx.effect(() => {
-      const disposeBindRoutes = registerBindRoutes({
-        ctx: webCtx,
-        server,
-        bindingService,
-        getConfig: () => config,
-        onReconnect: () => gateway.reconnect(config.appId, config.appSecret),
-      });
-      const disposeApiRoutes = registerCompanionApiRoutes({
-        ctx: webCtx,
-        server,
-        runtime,
-        distiller,
-        rotator: gateway.rotator,
-        clearHistory: () => gateway.clearHistory(),
-        memes,
-        personaPhoto,
-        images,
-        deployments,
-        life,
-        backup,
-        getQqConnection: () => gateway.getConnectionStatus(),
-        getQqConfig: () => config,
-        onSettingsChanged: () => {
-          if (!state.settings.life.enabled) life.cancel();
-        },
-      });
-      return () => {
-        disposeBindRoutes();
-        disposeApiRoutes();
-      };
-    });
-  });
-
-  life.start();
-
-  ctx.effect(() => () => {
-    void (async () => {
-      bindingService.dispose();
-      await life.dispose();
-      await gateway.dispose();
-      distiller.dispose();
-      memes.close();
-      memory.close();
-      await state.close();
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      bindingService?.dispose();
+      runtime?.abortActiveRequests();
+      await life?.dispose().catch(() => {});
+      await gateway?.dispose().catch(() => {});
+      await distiller?.dispose().catch(() => {});
+      runtime?.dispose();
+      try { memes?.close(); } catch { /* ignore */ }
+      try { memory?.close(); } catch { /* ignore */ }
+      await state?.close().catch(() => {});
     })();
-  });
+    return shutdownPromise;
+  };
+
+  try {
+    state = await CompanionState.open(ctx);
+    ctx.effect(() => () => shutdown());
+
+    memory = new MemoryEngine(join(dataDir, 'memory', 'companion.db'));
+    runtime = new CompanionRuntime(ctx, state, memory, config.appId || '', dataDir);
+
+    runtime.configureQQ(config);
+    runtime.configureAccess(config.access);
+    runtime.install();
+
+    if (typeof (ctx as unknown as { provide?: (k: string, v: unknown) => void }).provide === 'function') {
+      (ctx as unknown as { provide(k: string, v: unknown): void }).provide('projectZeta', runtime);
+    }
+    (ctx as unknown as { projectZeta: CompanionRuntime }).projectZeta = runtime;
+
+    memes = new MemeManager(dataDir);
+    await memes.init();
+
+    const personaPhoto = await PersonaPhotoStore.open(dataDir);
+    const images = new ImageManager(dataDir);
+    await images.init();
+
+    const deployments = new DeploymentManager(dataDir);
+    await deployments.init();
+
+    const activeState = state;
+    const activeRuntime = runtime;
+    const activeMemes = memes;
+
+    distiller = new MemoryDistiller({
+      ctx,
+      engine: memory,
+      logger,
+      getSettings: () => activeState.settings,
+      onMoodChanged: async (mood) => {
+        await activeState.setMoodQuietly({ mood }).catch(() => {});
+      },
+      fallbackRoute: () => activeRuntime.gateway?.manager.modelResolver.resolveEffectiveRoute('distill'),
+      sanitizeReasoningEffort: (provider, model, effort) =>
+        activeRuntime.gateway?.manager.modelResolver.sanitizeReasoningEffort(provider, model, effort) ?? Promise.resolve(effort),
+    });
+    runtime.distiller = distiller;
+
+    // Register pure companion & service tools
+    registerIdentityTools(runtime);
+    registerMemoryTools(runtime);
+    registerSettingsTools(runtime, () => {
+      activeRuntime.configureAccess(config.access);
+    });
+    registerPersonaPhotoTool(runtime, personaPhoto);
+    registerMemeTools(runtime, memes);
+    registerSpeechTools(runtime);
+    registerImageTools(runtime, images, personaPhoto);
+    registerBrowserTools(runtime);
+    registerDeploymentTools(runtime, deployments);
+
+    // Start QQ Gateway (also initializes SessionManager used by Life & API)
+    gateway = await bootstrapGateway({ ctx, config, runtime, logger });
+    const activeGateway = gateway;
+
+    // Autonomous Life (uses SessionManager preset/setup composition + pure prompt takeover)
+    life = new LifeCoordinator({
+      ctx,
+      runtime,
+      logger,
+      composeSetup: (presetId) => activeGateway.manager.composeAgentSetup(presetId),
+      resolveModel: (explicit) => activeGateway.manager.modelResolver.resolveEffectiveRoute('life', explicit),
+      getCwd: () => config.cwd,
+    });
+    life.registerTools();
+    const activeLife = life;
+    const activeDistiller = distiller;
+
+    const backup = new BackupCoordinator(runtime);
+    bindingService = new BindingService(ctx, config, logger, {
+      onCredentialsChanged: async (appId, appSecret) => {
+        if (appId.trim() && appSecret.trim()) {
+          await activeGateway.reconnect(appId, appSecret);
+        } else {
+          await activeGateway.disconnect();
+        }
+      },
+      onConfigChanged: () => {
+        activeRuntime.configureQQ(config);
+        activeRuntime.configureAccess(config.access);
+      },
+      getConnectionStatus: () => activeGateway.getConnectionStatus(),
+    });
+    const activeBindingService = bindingService;
+
+    // Mount owner web routes cleanly inside Cordis webServer + connection scope
+    (ctx as unknown as {
+      inject(deps: string[], fn: (webCtx: Context) => void): () => void;
+    }).inject(['webServer', 'connection'], (webCtx) => {
+      const server = (webCtx as unknown as { webServer?: Routes }).webServer;
+      if (!server) return;
+      webCtx.effect(() => {
+        const disposeBindRoutes = registerBindRoutes({
+          ctx: webCtx,
+          server,
+          bindingService: activeBindingService,
+          getConfig: () => config,
+          onReconnect: () => activeGateway.reconnect(config.appId, config.appSecret),
+        });
+        const disposeApiRoutes = registerCompanionApiRoutes({
+          ctx: webCtx,
+          server,
+          runtime: activeRuntime,
+          distiller: activeDistiller,
+          rotator: activeGateway.rotator,
+          clearHistory: () => activeGateway.clearHistory(),
+          memes: activeMemes,
+          personaPhoto,
+          images,
+          deployments,
+          life: activeLife,
+          backup,
+          getQqConnection: () => activeGateway.getConnectionStatus(),
+          getQqConfig: () => config,
+          onSettingsChanged: () => {
+            if (!activeState.settings.life.enabled) activeLife.cancel();
+          },
+        });
+        return () => {
+          disposeBindRoutes();
+          disposeApiRoutes();
+        };
+      });
+    });
+
+    runtime.recomposeLiveAgents();
+    life.start();
+  } catch (error) {
+    await shutdown();
+    throw error;
+  }
 }
 
 export * from './config.ts';

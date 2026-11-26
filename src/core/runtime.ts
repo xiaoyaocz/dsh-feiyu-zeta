@@ -150,7 +150,8 @@ export class CompanionRuntime implements ModuleHost {
   private readonly requests = new Map<string, ActiveRequest>();
   private readonly securedAgents = new WeakSet<object>();
   private readonly promptedAgents = new WeakSet<object>();
-  private readonly scopedDisposers = new Set<() => void>();
+  private readonly agentDisposers = new Map<object, Set<() => void>>();
+  private readonly installDisposers: Array<() => void> = [];
   private readonly managementAgents = new WeakMap<object, ConversationBinding>();
   private readonly ordinaryTools = new ToolCapabilityRegistry();
   private readonly lifeLeases = new Map<string, { handle: string; signal: AbortSignal }>();
@@ -162,11 +163,20 @@ export class CompanionRuntime implements ModuleHost {
   private qqConfiguration?: ImQQBotConfig;
   private maintenanceGate?: { promise: Promise<void>; release(): void };
   private restartLock = false;
+  private _disposed = false;
 
   readonly dataDir: string;
   readonly selfSpace = PUBLIC_SPACE;
   readonly taskFiles: TaskFiles;
   readonly delegation: DelegationRegistry;
+
+  get disposed(): boolean {
+    return this._disposed;
+  }
+
+  private get unavailable(): boolean {
+    return this._disposed || this.state.closed;
+  }
 
   constructor(
     readonly ctx: Context,
@@ -207,8 +217,12 @@ export class CompanionRuntime implements ModuleHost {
         const req = this.requests.get(agentId(root));
         return req ? { handle: req.handle, signal: req.controller.signal } : undefined;
       },
-      isProtectedRoot: (id) => !!this.state.binding(id) || id === this.state.life.sessionId,
+      isProtectedRoot: (id) => {
+        if (this.unavailable) return false;
+        return !!this.state.binding(id) || id === this.state.life.sessionId;
+      },
       isCurrent: (root, handle) => {
+        if (this.unavailable) return false;
         if (this.isLifeAgent(root)) {
           const lease = this.lifeLeases.get(agentId(root));
           return this.state.settings.life.enabled && lease?.handle === handle && !lease.signal.aborted;
@@ -299,6 +313,7 @@ export class CompanionRuntime implements ModuleHost {
   }
 
   get maintenance(): boolean {
+    if (this.unavailable) return true;
     const migration = this.state.migration;
     return (
       !!this.maintenanceGate ||
@@ -337,6 +352,7 @@ export class CompanionRuntime implements ModuleHost {
   }
 
   async waitForMaintenance(signal?: AbortSignal): Promise<void> {
+    if (this.unavailable) throw new Error('插件正在卸载或重新加载，请稍后再试');
     if (this.restartLock) throw new Error('恢复已完成，请重启 DSH');
     const migration = this.state.migration;
     if (migration?.status === 'restoring' || (migration?.status === 'complete' && this.dataDir !== migration.dataRoot)) {
@@ -395,11 +411,91 @@ export class CompanionRuntime implements ModuleHost {
     }
   }
 
+  private trackAgentDisposer(agent: object, dispose: (() => void) | undefined): void {
+    if (typeof dispose !== 'function') return;
+    let set = this.agentDisposers.get(agent);
+    if (!set) {
+      set = new Set();
+      this.agentDisposers.set(agent, set);
+    }
+    set.add(dispose);
+  }
+
+  detachAgent(agent: unknown): void {
+    if (!agent || typeof agent !== 'object') return;
+    const disposers = this.agentDisposers.get(agent);
+    if (disposers) {
+      this.agentDisposers.delete(agent);
+      for (const dispose of [...disposers].reverse()) {
+        try {
+          dispose();
+        } catch {
+          // Ignore individual teardown errors
+        }
+      }
+    }
+    this.securedAgents.delete(agent);
+    this.promptedAgents.delete(agent);
+  }
+
   composeAgent(agentCtx: Context, agent: DshAgent): void {
+    if (this.unavailable) return;
     this.secureAgent(agent, agentCtx);
     if (this.promptedAgents.has(agent)) return;
+    const disposePrompt = attachCompanionPrompt(agentCtx, () => {
+      if (this.unavailable) {
+        this.detachAgent(agent);
+        return undefined;
+      }
+      return this.buildPromptInput(agent);
+    });
+    this.trackAgentDisposer(agent, disposePrompt);
     this.promptedAgents.add(agent);
-    attachCompanionPrompt(agentCtx, () => this.buildPromptInput(agent));
+  }
+
+  recomposeLiveAgents(): void {
+    if (this.unavailable) return;
+    const ids = new Set<string>();
+    const lifeSessionId = this.state.life.sessionId;
+    if (lifeSessionId) ids.add(lifeSessionId);
+    for (const binding of this.state.bindings()) {
+      if (binding.sessionId) ids.add(binding.sessionId);
+    }
+    for (const id of ids) {
+      try {
+        const live = this.ctx.agents?.get?.(id as never) as DshAgent | undefined;
+        if (live?.ctx) this.composeAgent(live.ctx, live);
+      } catch {
+        // Ignore individual live agent re-composition errors
+      }
+    }
+  }
+
+  abortActiveRequests(): void {
+    for (const [id, req] of this.requests) {
+      req.controller.abort(new Error('插件正在卸载或重新加载'));
+      req.detach();
+      const agent = this.ctx.agents?.get?.(id as never);
+      if (agent) void this.delegation.revoke(agent, req.handle).catch(() => {});
+    }
+    this.requests.clear();
+    this.lifeLeases.clear();
+  }
+
+  dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.abortActiveRequests();
+    for (const agent of [...this.agentDisposers.keys()]) {
+      this.detachAgent(agent);
+    }
+    for (const dispose of this.installDisposers.splice(0).reverse()) {
+      try {
+        dispose();
+      } catch {
+        // Ignore individual teardown errors
+      }
+    }
   }
 
   private buildPromptInput(agent: DshAgent): PromptContextInput {
@@ -440,11 +536,18 @@ export class CompanionRuntime implements ModuleHost {
   }
 
   private secureAgent(agent: DshAgent, explicitCtx?: Context): void {
+    if (this.unavailable) return;
     const targetCtx = (explicitCtx ?? agent.ctx) as DshAgent['ctx'] | undefined;
     if (!targetCtx || this.securedAgents.has(agent)) return;
     const tools = targetCtx.tools;
     if (!tools) return;
-    const disposeGuard = tools.guard((exec) => this.denialFor(agent, exec.name, exec.arguments, exec.signal));
+    const disposeGuard = tools.guard((exec) => {
+      if (this.unavailable) {
+        this.detachAgent(agent);
+        return undefined;
+      }
+      return this.denialFor(agent, exec.name, exec.arguments, exec.signal);
+    });
     let disposeMode: (() => void) | undefined;
     try {
       if (tools.schemas(agent).some((s) => s.name === 'run_code')) {
@@ -453,8 +556,8 @@ export class CompanionRuntime implements ModuleHost {
           throw new Error('请将当前 Agent 预设的 PTC 模式切换为 native（禁用 run_code）');
         }
       }
-      this.scopedDisposers.add(disposeGuard);
-      if (disposeMode) this.scopedDisposers.add(disposeMode);
+      this.trackAgentDisposer(agent, disposeGuard);
+      this.trackAgentDisposer(agent, disposeMode);
       this.securedAgents.add(agent);
     } catch (error) {
       disposeGuard();
@@ -717,10 +820,12 @@ export class CompanionRuntime implements ModuleHost {
         sessionId: id,
       };
     }
+    if (this.unavailable) return undefined;
     return id ? this.state.binding(id) : undefined;
   }
 
   isLifeAgent(agent: unknown): boolean {
+    if (this.unavailable) return false;
     const id = agentId(agent);
     return !!id && id === this.state.life.sessionId;
   }
@@ -1464,122 +1569,149 @@ export class CompanionRuntime implements ModuleHost {
       throw new Error('当前 DSH 版本缺少 tools.guard');
     }
 
-    (ctx.tools as unknown as { guard(fn: (exec: { agent: unknown; name: string; arguments?: unknown; signal?: AbortSignal }) => string | undefined): void }).guard((exec) => {
-      if (!this.isLifeAgent(exec.agent) && !this.bindingFor(exec.agent) && !this.delegation.has(exec.agent)) {
-        return undefined;
-      }
-      return this.denialFor(exec.agent, exec.name, exec.arguments, exec.signal);
-    });
+    const track = (dispose: unknown) => {
+      if (typeof dispose === 'function') this.installDisposers.push(dispose as () => void);
+    };
 
-    (ctx as unknown as { on(e: string, fn: (...args: unknown[]) => unknown, opts?: { global?: boolean }): void }).on(
-      'tools/execute',
-      (async (exec: { callId: unknown; agent: unknown; name: string; arguments?: unknown; signal: AbortSignal }, next: () => Promise<unknown>) =>
-        this.calls.run(
-          {
-            id: String(exec.callId),
-            name: exec.name,
-            actor: agentId(exec.agent),
-            request: this.requests.get(agentId(exec.agent)),
-          },
-          async () => {
-            const managed = this.isLifeAgent(exec.agent) || !!this.bindingFor(exec.agent) || this.delegation.has(exec.agent);
-            if (!managed) return next();
-
-            const owner = this.delegation.owner(exec.agent) ?? exec.agent;
-            const req = this.requestContext(owner);
-            const lifeLease = this.isLifeAgent(owner) ? this.lifeLeases.get(agentId(owner)) : undefined;
-            const reqSignal = this.delegation.signal(exec.agent) ?? req?.controller.signal ?? lifeLease?.signal;
-            if (reqSignal) exec.signal = AbortSignal.any([exec.signal, reqSignal]);
-
-            return this.delegation.run(
-              exec.agent,
-              exec.name,
-              exec.arguments,
-              async () => {
-                const admin = this.authorityFor(exec.agent);
-                const hasFullFileAccess =
-                  this.isLifeFullAccess(exec.agent) ||
-                  (!!admin?.administrator && !!admin.senderId && this.isAdministrator(admin.senderId));
-                if (this.taskFiles.handles(exec.name) && !hasFullFileAccess) {
-                  const writable = ['write', 'edit', 'working_directory'].includes(exec.name);
-                  const op = new AbortController();
-                  const finish = writable ? this.beginWriteOperation(op) : undefined;
-                  try {
-                    const signal = AbortSignal.any([exec.signal, op.signal]);
-                    const value = await this.taskFiles.execute(exec.agent, exec.name, exec.arguments, signal);
-                    signal.throwIfAborted();
-                    return { isError: false as const, value: toLosslessJson(value), content: [] };
-                  } finally {
-                    finish?.();
-                  }
-                }
-                const result = await next();
-                return exec.name === 'list_agents' ? this.delegation.filterList(exec.agent, result) : result;
-              },
-              exec.signal,
-            );
-          },
-        )) as (...args: unknown[]) => unknown,
-      { global: true },
+    track(
+      (ctx.tools as unknown as {
+        guard(fn: (exec: { agent: unknown; name: string; arguments?: unknown; signal?: AbortSignal }) => string | undefined): (() => void) | void;
+      }).guard((exec) => {
+        if (this.unavailable) return undefined;
+        if (!this.isLifeAgent(exec.agent) && !this.bindingFor(exec.agent) && !this.delegation.has(exec.agent)) {
+          return undefined;
+        }
+        return this.denialFor(exec.agent, exec.name, exec.arguments, exec.signal);
+      }),
     );
 
-    ctx.on('agent/created', ({ agent }) => {
-      this.delegation.created(agent);
-      return undefined;
-    }, { global: true });
+    track(
+      (ctx as unknown as { on(e: string, fn: (...args: unknown[]) => unknown, opts?: { global?: boolean }): (() => void) | void }).on(
+        'tools/execute',
+        (async (exec: { callId: unknown; agent: unknown; name: string; arguments?: unknown; signal: AbortSignal }, next: () => Promise<unknown>) =>
+          this.calls.run(
+            {
+              id: String(exec.callId),
+              name: exec.name,
+              actor: agentId(exec.agent),
+              request: this.requests.get(agentId(exec.agent)),
+            },
+            async () => {
+              if (this.unavailable) return next();
+              const managed = this.isLifeAgent(exec.agent) || !!this.bindingFor(exec.agent) || this.delegation.has(exec.agent);
+              if (!managed) return next();
 
-    ctx.on('agent/disposed', ({ agent }) => {
-      this.delegation.disposed(agent);
-      this.lifeLeases.delete(agentId(agent));
-    }, { global: true });
+              const owner = this.delegation.owner(exec.agent) ?? exec.agent;
+              const req = this.requestContext(owner);
+              const lifeLease = this.isLifeAgent(owner) ? this.lifeLeases.get(agentId(owner)) : undefined;
+              const reqSignal = this.delegation.signal(exec.agent) ?? req?.controller.signal ?? lifeLease?.signal;
+              if (reqSignal) exec.signal = AbortSignal.any([exec.signal, reqSignal]);
 
-    ctx.on('agent/turn-stopping', async ({ agent }) => {
-      if (this.isLifeAgent(agent)) {
-        const lease = this.lifeLeases.get(agentId(agent));
+              return this.delegation.run(
+                exec.agent,
+                exec.name,
+                exec.arguments,
+                async () => {
+                  const admin = this.authorityFor(exec.agent);
+                  const hasFullFileAccess =
+                    this.isLifeFullAccess(exec.agent) ||
+                    (!!admin?.administrator && !!admin.senderId && this.isAdministrator(admin.senderId));
+                  if (this.taskFiles.handles(exec.name) && !hasFullFileAccess) {
+                    const writable = ['write', 'edit', 'working_directory'].includes(exec.name);
+                    const op = new AbortController();
+                    const finish = writable ? this.beginWriteOperation(op) : undefined;
+                    try {
+                      const signal = AbortSignal.any([exec.signal, op.signal]);
+                      const value = await this.taskFiles.execute(exec.agent, exec.name, exec.arguments, signal);
+                      signal.throwIfAborted();
+                      return { isError: false as const, value: toLosslessJson(value), content: [] };
+                    } finally {
+                      finish?.();
+                    }
+                  }
+                  const result = await next();
+                  return exec.name === 'list_agents' ? this.delegation.filterList(exec.agent, result) : result;
+                },
+                exec.signal,
+              );
+            },
+          )) as (...args: unknown[]) => unknown,
+        { global: true },
+      ),
+    );
+
+    track(
+      ctx.on('agent/created', ({ agent }) => {
+        if (this.unavailable) return undefined;
+        this.delegation.created(agent);
+        return undefined;
+      }, { global: true }),
+    );
+
+    track(
+      ctx.on('agent/disposed', ({ agent }) => {
+        this.detachAgent(agent);
+        this.delegation.disposed(agent);
         this.lifeLeases.delete(agentId(agent));
-        await this.delegation.revoke(agent, lease?.handle);
-      }
-    }, { global: true });
+      }, { global: true }),
+    );
 
-    ctx.on('agent/pre-step', async (payload, next) => {
-      const agent = payload.agent as unknown as DshAgent;
-      if (this.isLifeAgent(agent) || this.bindingFor(agent) || this.delegation.has(agent)) {
-        if (this.delegation.has(agent) && !this.delegation.owner(agent)) {
-          throw new Error('父请求已结束，子任务不能继续执行');
-        }
+    track(
+      ctx.on('agent/turn-stopping', async ({ agent }) => {
+        if (this.unavailable) return;
         if (this.isLifeAgent(agent)) {
-          const id = agentId(agent);
-          const handle = this.requestKeyFor(agent) ?? `life:${id}`;
-          const prev = this.lifeLeases.get(id);
-          if (!prev || prev.handle !== handle || prev.signal.aborted) {
-            this.lifeLeases.set(id, { handle, signal: payload.signal });
+          const lease = this.lifeLeases.get(agentId(agent));
+          this.lifeLeases.delete(agentId(agent));
+          await this.delegation.revoke(agent, lease?.handle);
+        }
+      }, { global: true }),
+    );
+
+    track(
+      ctx.on('agent/pre-step', async (payload, next) => {
+        const agent = payload.agent as unknown as DshAgent;
+        if (this.unavailable) {
+          this.detachAgent(agent);
+          return next();
+        }
+        if (this.isLifeAgent(agent) || this.bindingFor(agent) || this.delegation.has(agent)) {
+          if (this.delegation.has(agent) && !this.delegation.owner(agent)) {
+            throw new Error('父请求已结束，子任务不能继续执行');
+          }
+          if (this.isLifeAgent(agent)) {
+            const id = agentId(agent);
+            const handle = this.requestKeyFor(agent) ?? `life:${id}`;
+            const prev = this.lifeLeases.get(id);
+            if (!prev || prev.handle !== handle || prev.signal.aborted) {
+              this.lifeLeases.set(id, { handle, signal: payload.signal });
+            }
+          }
+          const defaultMode = this.isLifeAgent(agent) && this.state.settings.life.fullAccess
+            ? 'danger-full-access'
+            : this.state.settings.security.defaultPermissionMode;
+          ensureSessionPermissionMode(this.ctx, agent, defaultMode);
+          if (agent.ctx) this.composeAgent(agent.ctx, agent);
+          await this.waitForMaintenance(payload.signal);
+        }
+        const decision = await next();
+        if (!this.unavailable && this.bindingFor(agent) && !this.isLifeAgent(agent) && decision.kind === 'enter') {
+          const req = this.requestContext(agent);
+          const messages = decision.messages.filter((message) => {
+            const source = message.source as { kind: string; senderSessionId?: string };
+            if (source.kind !== 'subagent-settled' && source.kind !== 'agent-message') return true;
+            return (
+              !!req &&
+              !req.controller.signal.aborted &&
+              typeof source.senderSessionId === 'string' &&
+              !this.delegation.denial(agent, 'interrupt_agent', { agent_id: source.senderSessionId }, payload.signal)
+            );
+          });
+          if (messages.length !== decision.messages.length) {
+            return messages.length ? { ...decision, messages } : { kind: 'reject' as const };
           }
         }
-        const defaultMode = this.isLifeAgent(agent) && this.state.settings.life.fullAccess
-          ? 'danger-full-access'
-          : this.state.settings.security.defaultPermissionMode;
-        ensureSessionPermissionMode(this.ctx, agent, defaultMode);
-        if (agent.ctx) this.composeAgent(agent.ctx, agent);
-        await this.waitForMaintenance(payload.signal);
-      }
-      const decision = await next();
-      if (this.bindingFor(agent) && !this.isLifeAgent(agent) && decision.kind === 'enter') {
-        const req = this.requestContext(agent);
-        const messages = decision.messages.filter((message) => {
-          const source = message.source as { kind: string; senderSessionId?: string };
-          if (source.kind !== 'subagent-settled' && source.kind !== 'agent-message') return true;
-          return (
-            !!req &&
-            !req.controller.signal.aborted &&
-            typeof source.senderSessionId === 'string' &&
-            !this.delegation.denial(agent, 'interrupt_agent', { agent_id: source.senderSessionId }, payload.signal)
-          );
-        });
-        if (messages.length !== decision.messages.length) {
-          return messages.length ? { ...decision, messages } : { kind: 'reject' as const };
-        }
-      }
-      return decision;
-    }, { global: true });
+        return decision;
+      }, { global: true }),
+    );
   }
 }

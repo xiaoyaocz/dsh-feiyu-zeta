@@ -484,35 +484,57 @@ interface SettingsWriteOptions extends IdentityWriteContext {
   onCommitted?: (snapshot: { settings: CompanionSettings; identity: IdentityView }) => void;
 }
 
+export function isDomainClosedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown; message?: unknown };
+  if (e.name === 'DomainError' && e.code === 'closed') return true;
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /domain\s+'[^']+'\s+is closed/i.test(msg);
+}
+
 export class CompanionState {
   private settingsChain: Promise<unknown> = Promise.resolve();
   private writeChain: Promise<unknown> = Promise.resolve();
+  private closing = false;
+  private _closed = false;
+  private closePromise?: Promise<void>;
 
   private constructor(private readonly domain: Domain<typeof spec>) {}
 
+  get closed(): boolean {
+    const raw = this.domain as unknown as { closed?: boolean; disposing?: boolean };
+    return this._closed || this.closing || raw.closed === true || raw.disposing === true;
+  }
+
   static async open(ctx: Context): Promise<CompanionState> {
-    const state = new CompanionState(await ctx.storageDomain.open(spec));
-    if (!state.domain.table('settings').get('main')) {
-      await state.domain.table('settings').put('main', defaultSettings());
-    }
-    if (!state.domain.table('identity').get('main')) {
-      const s = settingsSchema.parse(state.domain.table('settings').get('main'));
-      await state.domain.table('identity').put('main', {
-        current: profileOf(s),
-        revision: 0,
-        updatedAt: new Date().toISOString(),
-        history: [],
-      });
-    }
-    if (!state.domain.table('life').get('main')) {
-      await state.domain.table('life').put('main', lifeSchema.parse({}));
-    }
-    for (const [id, effect] of state.domain.table('effects').entries()) {
-      if (effect.status === 'pending') {
-        await state.domain.table('effects').put(id, { ...effect, status: 'unknown' });
+    const domain = await ctx.storageDomain.open(spec);
+    const state = new CompanionState(domain);
+    try {
+      if (!state.domain.table('settings').get('main')) {
+        await state.domain.table('settings').put('main', defaultSettings());
       }
+      if (!state.domain.table('identity').get('main')) {
+        const s = settingsSchema.parse(state.domain.table('settings').get('main'));
+        await state.domain.table('identity').put('main', {
+          current: profileOf(s),
+          revision: 0,
+          updatedAt: new Date().toISOString(),
+          history: [],
+        });
+      }
+      if (!state.domain.table('life').get('main')) {
+        await state.domain.table('life').put('main', lifeSchema.parse({}));
+      }
+      for (const [id, effect] of state.domain.table('effects').entries()) {
+        if (effect.status === 'pending') {
+          await state.domain.table('effects').put(id, { ...effect, status: 'unknown' });
+        }
+      }
+      return state;
+    } catch (err) {
+      await domain.close().catch(() => {});
+      throw err;
     }
-    return state;
   }
 
   get settings(): CompanionSettings {
@@ -852,8 +874,17 @@ export class CompanionState {
     }
   }
 
-  async close(): Promise<void> {
-    await Promise.all([this.settingsChain, this.writeChain]);
-    await this.domain.close();
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closing = true;
+    this.closePromise = (async () => {
+      await Promise.allSettled([this.settingsChain, this.writeChain]);
+      try {
+        await this.domain.close();
+      } finally {
+        this._closed = true;
+      }
+    })();
+    return this.closePromise;
   }
 }

@@ -48,9 +48,13 @@ export class LifeCoordinator {
     wakeTimer;
     running = false;
     disposed = false;
+    activeRun;
     constructor(options) {
         this.options = options;
         this.options.runtime.lifeContextProvider = () => {
+            if (this.disposed || this.options.runtime.disposed || this.options.runtime.state.closed) {
+                return undefined;
+            }
             const life = this.options.runtime.state.life;
             const cfg = this.options.runtime.state.settings.life;
             const candidates = this.options.runtime.listContactCandidates();
@@ -163,8 +167,9 @@ export class LifeCoordinator {
         };
     }
     async wakeNow(reason = '自然醒来看看', opts = {}) {
-        if (this.disposed)
+        if (this.disposed || this.options.runtime.disposed || this.options.runtime.state.closed) {
             return { started: false, reason: '已停止' };
+        }
         if (!this.options.runtime.state.settings.life.enabled)
             return { started: false, reason: '自主生活未启用' };
         if (this.running)
@@ -216,6 +221,9 @@ export class LifeCoordinator {
         const finishRun = (async () => {
             try {
                 await agent.whenIdle();
+                if (this.disposed || this.options.runtime.disposed || this.options.runtime.state.closed) {
+                    return '已停止';
+                }
                 const turnError = extractTurnError(agent, seqBefore);
                 if (turnError) {
                     this.options.logger.warn(`[life] 自主生活执行失败: ${turnError}`);
@@ -263,6 +271,9 @@ export class LifeCoordinator {
             }
             catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
+                if (this.disposed || this.options.runtime.disposed || this.options.runtime.state.closed) {
+                    return msg;
+                }
                 this.options.logger.warn(`[life] 自主生活执行异常: ${msg}`);
                 if (this.handle) {
                     await this.handle.dispose().catch(() => { });
@@ -279,8 +290,10 @@ export class LifeCoordinator {
             }
             finally {
                 this.running = false;
+                this.activeRun = undefined;
             }
         })();
+        this.activeRun = finishRun;
         if (opts.wait === false) {
             void finishRun;
             return { started: true, sessionId: agent.session.id };
@@ -462,6 +475,28 @@ export class LifeCoordinator {
     async dispose() {
         this.disposed = true;
         this.cancel();
+        const waitBounded = async (promise) => {
+            if (!promise)
+                return;
+            let timer;
+            try {
+                await Promise.race([
+                    promise.catch(() => { }),
+                    new Promise((resolve) => {
+                        timer = setTimeout(resolve, 2500);
+                        timer.unref?.();
+                    }),
+                ]);
+            }
+            finally {
+                if (timer)
+                    clearTimeout(timer);
+            }
+        };
+        await waitBounded(this.activeRun);
+        if (this.handle?.agent.status === 'running') {
+            await waitBounded(this.handle.agent.whenIdle());
+        }
         await this.handle?.dispose().catch(() => { });
         this.handle = undefined;
     }

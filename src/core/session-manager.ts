@@ -628,8 +628,29 @@ export class SessionManager {
     this.evictor.dispose();
     const records = [...this.sessions.values()];
     this.sessions.clear();
-    for (const record of records) record.agent.cancel({ kind: 'user' });
-    await Promise.allSettled(records.map((r) => r.handle.dispose()));
+    for (const record of records) {
+      record.abortRequest?.();
+      record.agent.cancel({ kind: 'user' });
+    }
+    await Promise.allSettled([
+      ...records.map((r) => r.handle.dispose()),
+      ...records
+        .filter((r) => r.agent.status === 'running')
+        .map(async (r) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              r.agent.whenIdle().catch(() => {}),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 2500);
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }),
+    ]);
   }
 
   async quiesce(): Promise<void> {

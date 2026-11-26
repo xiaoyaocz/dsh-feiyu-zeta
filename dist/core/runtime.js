@@ -73,7 +73,8 @@ export class CompanionRuntime {
     requests = new Map();
     securedAgents = new WeakSet();
     promptedAgents = new WeakSet();
-    scopedDisposers = new Set();
+    agentDisposers = new Map();
+    installDisposers = [];
     managementAgents = new WeakMap();
     ordinaryTools = new ToolCapabilityRegistry();
     lifeLeases = new Map();
@@ -85,10 +86,17 @@ export class CompanionRuntime {
     qqConfiguration;
     maintenanceGate;
     restartLock = false;
+    _disposed = false;
     dataDir;
     selfSpace = PUBLIC_SPACE;
     taskFiles;
     delegation;
+    get disposed() {
+        return this._disposed;
+    }
+    get unavailable() {
+        return this._disposed || this.state.closed;
+    }
     constructor(ctx, state, memory, appId, directory) {
         this.ctx = ctx;
         this.state = state;
@@ -128,8 +136,14 @@ export class CompanionRuntime {
                 const req = this.requests.get(agentId(root));
                 return req ? { handle: req.handle, signal: req.controller.signal } : undefined;
             },
-            isProtectedRoot: (id) => !!this.state.binding(id) || id === this.state.life.sessionId,
+            isProtectedRoot: (id) => {
+                if (this.unavailable)
+                    return false;
+                return !!this.state.binding(id) || id === this.state.life.sessionId;
+            },
             isCurrent: (root, handle) => {
+                if (this.unavailable)
+                    return false;
                 if (this.isLifeAgent(root)) {
                     const lease = this.lifeLeases.get(agentId(root));
                     return this.state.settings.life.enabled && lease?.handle === handle && !lease.signal.aborted;
@@ -205,6 +219,8 @@ export class CompanionRuntime {
         return mode !== 'disabled' && (mode !== 'allowlist' || !!allowed?.some((id) => id === peerId || id === '*'));
     }
     get maintenance() {
+        if (this.unavailable)
+            return true;
         const migration = this.state.migration;
         return (!!this.maintenanceGate ||
             this.restartLock ||
@@ -237,6 +253,8 @@ export class CompanionRuntime {
         return () => this.maintenanceCleanups.delete(cleanup);
     }
     async waitForMaintenance(signal) {
+        if (this.unavailable)
+            throw new Error('插件正在卸载或重新加载，请稍后再试');
         if (this.restartLock)
             throw new Error('恢复已完成，请重启 DSH');
         const migration = this.state.migration;
@@ -298,12 +316,99 @@ export class CompanionRuntime {
             release();
         }
     }
+    trackAgentDisposer(agent, dispose) {
+        if (typeof dispose !== 'function')
+            return;
+        let set = this.agentDisposers.get(agent);
+        if (!set) {
+            set = new Set();
+            this.agentDisposers.set(agent, set);
+        }
+        set.add(dispose);
+    }
+    detachAgent(agent) {
+        if (!agent || typeof agent !== 'object')
+            return;
+        const disposers = this.agentDisposers.get(agent);
+        if (disposers) {
+            this.agentDisposers.delete(agent);
+            for (const dispose of [...disposers].reverse()) {
+                try {
+                    dispose();
+                }
+                catch {
+                    // Ignore individual teardown errors
+                }
+            }
+        }
+        this.securedAgents.delete(agent);
+        this.promptedAgents.delete(agent);
+    }
     composeAgent(agentCtx, agent) {
+        if (this.unavailable)
+            return;
         this.secureAgent(agent, agentCtx);
         if (this.promptedAgents.has(agent))
             return;
+        const disposePrompt = attachCompanionPrompt(agentCtx, () => {
+            if (this.unavailable) {
+                this.detachAgent(agent);
+                return undefined;
+            }
+            return this.buildPromptInput(agent);
+        });
+        this.trackAgentDisposer(agent, disposePrompt);
         this.promptedAgents.add(agent);
-        attachCompanionPrompt(agentCtx, () => this.buildPromptInput(agent));
+    }
+    recomposeLiveAgents() {
+        if (this.unavailable)
+            return;
+        const ids = new Set();
+        const lifeSessionId = this.state.life.sessionId;
+        if (lifeSessionId)
+            ids.add(lifeSessionId);
+        for (const binding of this.state.bindings()) {
+            if (binding.sessionId)
+                ids.add(binding.sessionId);
+        }
+        for (const id of ids) {
+            try {
+                const live = this.ctx.agents?.get?.(id);
+                if (live?.ctx)
+                    this.composeAgent(live.ctx, live);
+            }
+            catch {
+                // Ignore individual live agent re-composition errors
+            }
+        }
+    }
+    abortActiveRequests() {
+        for (const [id, req] of this.requests) {
+            req.controller.abort(new Error('插件正在卸载或重新加载'));
+            req.detach();
+            const agent = this.ctx.agents?.get?.(id);
+            if (agent)
+                void this.delegation.revoke(agent, req.handle).catch(() => { });
+        }
+        this.requests.clear();
+        this.lifeLeases.clear();
+    }
+    dispose() {
+        if (this._disposed)
+            return;
+        this._disposed = true;
+        this.abortActiveRequests();
+        for (const agent of [...this.agentDisposers.keys()]) {
+            this.detachAgent(agent);
+        }
+        for (const dispose of this.installDisposers.splice(0).reverse()) {
+            try {
+                dispose();
+            }
+            catch {
+                // Ignore individual teardown errors
+            }
+        }
     }
     buildPromptInput(agent) {
         const isSubagent = this.delegation.has(agent);
@@ -342,13 +447,21 @@ export class CompanionRuntime {
             this.composeAgent(record.agent.ctx, record.agent);
     }
     secureAgent(agent, explicitCtx) {
+        if (this.unavailable)
+            return;
         const targetCtx = (explicitCtx ?? agent.ctx);
         if (!targetCtx || this.securedAgents.has(agent))
             return;
         const tools = targetCtx.tools;
         if (!tools)
             return;
-        const disposeGuard = tools.guard((exec) => this.denialFor(agent, exec.name, exec.arguments, exec.signal));
+        const disposeGuard = tools.guard((exec) => {
+            if (this.unavailable) {
+                this.detachAgent(agent);
+                return undefined;
+            }
+            return this.denialFor(agent, exec.name, exec.arguments, exec.signal);
+        });
         let disposeMode;
         try {
             if (tools.schemas(agent).some((s) => s.name === 'run_code')) {
@@ -357,9 +470,8 @@ export class CompanionRuntime {
                     throw new Error('请将当前 Agent 预设的 PTC 模式切换为 native（禁用 run_code）');
                 }
             }
-            this.scopedDisposers.add(disposeGuard);
-            if (disposeMode)
-                this.scopedDisposers.add(disposeMode);
+            this.trackAgentDisposer(agent, disposeGuard);
+            this.trackAgentDisposer(agent, disposeMode);
             this.securedAgents.add(agent);
         }
         catch (error) {
@@ -601,9 +713,13 @@ export class CompanionRuntime {
                 sessionId: id,
             };
         }
+        if (this.unavailable)
+            return undefined;
         return id ? this.state.binding(id) : undefined;
     }
     isLifeAgent(agent) {
+        if (this.unavailable)
+            return false;
         const id = agentId(agent);
         return !!id && id === this.state.life.sessionId;
     }
@@ -1285,18 +1401,26 @@ export class CompanionRuntime {
         if (typeof ctx.tools.guard !== 'function') {
             throw new Error('当前 DSH 版本缺少 tools.guard');
         }
-        ctx.tools.guard((exec) => {
+        const track = (dispose) => {
+            if (typeof dispose === 'function')
+                this.installDisposers.push(dispose);
+        };
+        track(ctx.tools.guard((exec) => {
+            if (this.unavailable)
+                return undefined;
             if (!this.isLifeAgent(exec.agent) && !this.bindingFor(exec.agent) && !this.delegation.has(exec.agent)) {
                 return undefined;
             }
             return this.denialFor(exec.agent, exec.name, exec.arguments, exec.signal);
-        });
-        ctx.on('tools/execute', (async (exec, next) => this.calls.run({
+        }));
+        track(ctx.on('tools/execute', (async (exec, next) => this.calls.run({
             id: String(exec.callId),
             name: exec.name,
             actor: agentId(exec.agent),
             request: this.requests.get(agentId(exec.agent)),
         }, async () => {
+            if (this.unavailable)
+                return next();
             const managed = this.isLifeAgent(exec.agent) || !!this.bindingFor(exec.agent) || this.delegation.has(exec.agent);
             if (!managed)
                 return next();
@@ -1327,24 +1451,33 @@ export class CompanionRuntime {
                 const result = await next();
                 return exec.name === 'list_agents' ? this.delegation.filterList(exec.agent, result) : result;
             }, exec.signal);
-        })), { global: true });
-        ctx.on('agent/created', ({ agent }) => {
+        })), { global: true }));
+        track(ctx.on('agent/created', ({ agent }) => {
+            if (this.unavailable)
+                return undefined;
             this.delegation.created(agent);
             return undefined;
-        }, { global: true });
-        ctx.on('agent/disposed', ({ agent }) => {
+        }, { global: true }));
+        track(ctx.on('agent/disposed', ({ agent }) => {
+            this.detachAgent(agent);
             this.delegation.disposed(agent);
             this.lifeLeases.delete(agentId(agent));
-        }, { global: true });
-        ctx.on('agent/turn-stopping', async ({ agent }) => {
+        }, { global: true }));
+        track(ctx.on('agent/turn-stopping', async ({ agent }) => {
+            if (this.unavailable)
+                return;
             if (this.isLifeAgent(agent)) {
                 const lease = this.lifeLeases.get(agentId(agent));
                 this.lifeLeases.delete(agentId(agent));
                 await this.delegation.revoke(agent, lease?.handle);
             }
-        }, { global: true });
-        ctx.on('agent/pre-step', async (payload, next) => {
+        }, { global: true }));
+        track(ctx.on('agent/pre-step', async (payload, next) => {
             const agent = payload.agent;
+            if (this.unavailable) {
+                this.detachAgent(agent);
+                return next();
+            }
             if (this.isLifeAgent(agent) || this.bindingFor(agent) || this.delegation.has(agent)) {
                 if (this.delegation.has(agent) && !this.delegation.owner(agent)) {
                     throw new Error('父请求已结束，子任务不能继续执行');
@@ -1366,7 +1499,7 @@ export class CompanionRuntime {
                 await this.waitForMaintenance(payload.signal);
             }
             const decision = await next();
-            if (this.bindingFor(agent) && !this.isLifeAgent(agent) && decision.kind === 'enter') {
+            if (!this.unavailable && this.bindingFor(agent) && !this.isLifeAgent(agent) && decision.kind === 'enter') {
                 const req = this.requestContext(agent);
                 const messages = decision.messages.filter((message) => {
                     const source = message.source;
@@ -1382,7 +1515,7 @@ export class CompanionRuntime {
                 }
             }
             return decision;
-        }, { global: true });
+        }, { global: true }));
     }
 }
 //# sourceMappingURL=runtime.js.map

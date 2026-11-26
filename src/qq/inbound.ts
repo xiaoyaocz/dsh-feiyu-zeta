@@ -647,6 +647,9 @@ async function processSubBatch(
     }
     await record.agent.whenIdle();
     const assistantText = await deps.outbound.waitForTurnDelivery(record.sessionId);
+    if (deps.runtime.disposed || deps.runtime.state.closed) {
+      return;
+    }
 
     const skipped = deps.runtime.isGroupSkipped(record.agent);
     if (!skipped && (assistantText || effectiveItems.some((i) => i.text.trim()))) {

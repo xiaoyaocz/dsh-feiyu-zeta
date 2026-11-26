@@ -8,6 +8,7 @@ export declare class LifeCoordinator {
     private wakeTimer?;
     private running;
     private disposed;
+    private activeRun?;
     constructor(options: {
         ctx: Context;
         runtime: CompanionRuntime;

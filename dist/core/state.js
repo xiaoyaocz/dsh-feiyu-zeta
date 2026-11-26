@@ -431,36 +431,59 @@ function profileOf(value) {
 function sameProfile(left, right) {
     return JSON.stringify(left) === JSON.stringify(right);
 }
+export function isDomainClosedError(err) {
+    if (!err || typeof err !== 'object')
+        return false;
+    const e = err;
+    if (e.name === 'DomainError' && e.code === 'closed')
+        return true;
+    const msg = typeof e.message === 'string' ? e.message : '';
+    return /domain\s+'[^']+'\s+is closed/i.test(msg);
+}
 export class CompanionState {
     domain;
     settingsChain = Promise.resolve();
     writeChain = Promise.resolve();
+    closing = false;
+    _closed = false;
+    closePromise;
     constructor(domain) {
         this.domain = domain;
     }
+    get closed() {
+        const raw = this.domain;
+        return this._closed || this.closing || raw.closed === true || raw.disposing === true;
+    }
     static async open(ctx) {
-        const state = new CompanionState(await ctx.storageDomain.open(spec));
-        if (!state.domain.table('settings').get('main')) {
-            await state.domain.table('settings').put('main', defaultSettings());
-        }
-        if (!state.domain.table('identity').get('main')) {
-            const s = settingsSchema.parse(state.domain.table('settings').get('main'));
-            await state.domain.table('identity').put('main', {
-                current: profileOf(s),
-                revision: 0,
-                updatedAt: new Date().toISOString(),
-                history: [],
-            });
-        }
-        if (!state.domain.table('life').get('main')) {
-            await state.domain.table('life').put('main', lifeSchema.parse({}));
-        }
-        for (const [id, effect] of state.domain.table('effects').entries()) {
-            if (effect.status === 'pending') {
-                await state.domain.table('effects').put(id, { ...effect, status: 'unknown' });
+        const domain = await ctx.storageDomain.open(spec);
+        const state = new CompanionState(domain);
+        try {
+            if (!state.domain.table('settings').get('main')) {
+                await state.domain.table('settings').put('main', defaultSettings());
             }
+            if (!state.domain.table('identity').get('main')) {
+                const s = settingsSchema.parse(state.domain.table('settings').get('main'));
+                await state.domain.table('identity').put('main', {
+                    current: profileOf(s),
+                    revision: 0,
+                    updatedAt: new Date().toISOString(),
+                    history: [],
+                });
+            }
+            if (!state.domain.table('life').get('main')) {
+                await state.domain.table('life').put('main', lifeSchema.parse({}));
+            }
+            for (const [id, effect] of state.domain.table('effects').entries()) {
+                if (effect.status === 'pending') {
+                    await state.domain.table('effects').put(id, { ...effect, status: 'unknown' });
+                }
+            }
+            return state;
         }
-        return state;
+        catch (err) {
+            await domain.close().catch(() => { });
+            throw err;
+        }
     }
     get settings() {
         return settingsSchema.parse({
@@ -737,9 +760,20 @@ export class CompanionState {
             }
         }
     }
-    async close() {
-        await Promise.all([this.settingsChain, this.writeChain]);
-        await this.domain.close();
+    close() {
+        if (this.closePromise)
+            return this.closePromise;
+        this.closing = true;
+        this.closePromise = (async () => {
+            await Promise.allSettled([this.settingsChain, this.writeChain]);
+            try {
+                await this.domain.close();
+            }
+            finally {
+                this._closed = true;
+            }
+        })();
+        return this.closePromise;
     }
 }
 //# sourceMappingURL=state.js.map

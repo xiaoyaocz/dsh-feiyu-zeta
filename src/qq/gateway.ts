@@ -174,7 +174,10 @@ export async function bootstrapGateway(options: {
   const manager = new SessionManager(ctx, agentsRegistry, config, logger, runtime.dataDir);
   manager.questionChannel = questionChannel;
   manager.approvalChannel = approvalChannel;
-  manager.getDefaultPermissionMode = () => runtime.state.settings.security.defaultPermissionMode;
+  manager.getDefaultPermissionMode = () =>
+    runtime.disposed || runtime.state.closed
+      ? 'danger-full-access'
+      : runtime.state.settings.security.defaultPermissionMode;
 
   const rotator = new SessionRotator({
     runtime,
@@ -198,10 +201,12 @@ export async function bootstrapGateway(options: {
     logger,
     onBotReply: (scope, peerId, text) => {
       if (scope === 'group') {
+        const senderName =
+          runtime.disposed || runtime.state.closed ? '大肥鱼' : runtime.state.identity.name;
         history.push(peerId, {
           msgId: `bot-${Date.now()}`,
           senderId: config.appId,
-          senderName: runtime.state.identity.name,
+          senderName,
           content: text.slice(0, 300),
           timestamp: Date.now(),
           mentionedBot: false,
@@ -212,7 +217,10 @@ export async function bootstrapGateway(options: {
   });
 
   const batcher = new InboundBatcher({
-    resolveTiming: () => runtime.state.settings.chat,
+    resolveTiming: () =>
+      runtime.disposed || runtime.state.closed
+        ? { c2cWaitMs: 1500, c2cMaxWaitMs: 5000, groupWaitMs: 2500, groupMentionWaitMs: 1500, groupMaxWaitMs: 8000 }
+        : runtime.state.settings.chat,
     maxQueue: config.maxQueue,
     logger,
     onBatch: async (batch) => {
@@ -277,10 +285,12 @@ export async function bootstrapGateway(options: {
       mediaRoot,
       onProactiveSent: (scope, peerId, text, proactiveId) => {
         if (scope === 'group') {
+          const senderName =
+            runtime.disposed || runtime.state.closed ? '大肥鱼' : runtime.state.identity.name;
           history.push(peerId, {
             msgId: `proactive-${proactiveId}`,
             senderId: config.appId,
-            senderName: runtime.state.identity.name,
+            senderName,
             content: text.slice(0, 300),
             timestamp: Date.now(),
             mentionedBot: false,
