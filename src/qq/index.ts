@@ -13,4 +13,5 @@ export * from './commands.ts';
 export * from './outbound-buffer.ts';
 export * from './outbound.ts';
 export * from './inbound.ts';
+export * from './gateway-watchdog.ts';
 export * from './gateway.ts';

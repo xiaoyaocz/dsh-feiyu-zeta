@@ -22,6 +22,7 @@ import { InboundBatcher, type QueuedInboundMessage } from './batcher.ts';
 import { handleSlashCommand } from './commands.ts';
 import { registerConversationTools } from './conversations.ts';
 import { extractAllMsgElements, registerForwardTool } from './forwarded.ts';
+import { GatewayWatchdog, type GatewayBotLike } from './gateway-watchdog.ts';
 import { GroupHistoryStore } from './history-store.ts';
 import { processInboundBatch } from './inbound.ts';
 import { ApprovalChannel, QuestionChannel } from './interactions.ts';
@@ -88,6 +89,8 @@ export async function bootstrapGateway(options: {
   const history = new GroupHistoryStore(config.historyLimit);
 
   let activeBot: QQBot | undefined;
+  let activeIntents: number | undefined;
+  let fatalCloseStopped = false;
   let connectionEpoch = 0;
   let disposed = false;
 
@@ -96,6 +99,21 @@ export async function bootstrapGateway(options: {
     appId: config.appId.trim() || undefined,
     inboundCount: 0,
   };
+
+  const watchdog = new GatewayWatchdog({
+    getState: () => ({
+      status: connectionState.status,
+      bot: activeBot as unknown as GatewayBotLike | undefined,
+      disposed,
+      hasCredentials: config.zeta?.connectQQ !== false && Boolean(config.appId.trim() && config.appSecret.trim()),
+    }),
+    onTriggerReconnect: (reason) => {
+      if (disposed || fatalCloseStopped) return;
+      logger.warn(`[qq/gateway] 触发自动重连 (${reason})`);
+      void startConnection(config.appId, config.appSecret, activeIntents, { preserveBackoff: true });
+    },
+    logger,
+  });
 
   const requireBot = (): QQBot => {
     if (!activeBot) throw new Error('QQ 机器人尚未连接或未配置凭据');
@@ -301,6 +319,7 @@ export async function bootstrapGateway(options: {
 
     bot.on('message', async (mwCtx: MiddlewareContext, msg: QQBotInboundMessage) => {
       if (epoch !== connectionEpoch || disposed) return;
+      watchdog.onActivity();
       if (msg.kind !== 'c2c' && msg.kind !== 'group') return;
       connectionState.inboundCount += 1;
 
@@ -380,6 +399,7 @@ export async function bootstrapGateway(options: {
 
     bot.on('interaction', async (_iCtx, event) => {
       if (epoch !== connectionEpoch || disposed) return;
+      watchdog.onActivity();
       const rawEvent = event as unknown as {
         id?: string;
         chat_type?: number;
@@ -396,6 +416,7 @@ export async function bootstrapGateway(options: {
 
     bot.on('rawEvent', async (rawCtx) => {
       if (epoch !== connectionEpoch || disposed) return;
+      watchdog.onActivity();
       const data = rawCtx.data as { group_openid?: string; openid?: string; id?: string } | undefined;
       if (!data) return;
       if (rawCtx.eventType === 'GROUP_ADD_ROBOT' && data.group_openid) {
@@ -438,6 +459,9 @@ export async function bootstrapGateway(options: {
 
     bot.on('ready', () => {
       if (epoch !== connectionEpoch || disposed) return;
+      fatalCloseStopped = false;
+      watchdog.onConnected();
+      watchdog.attachCurrentSocket((bot as unknown as GatewayBotLike)?.gateway?.currentWs);
       connectionState.status = 'connected';
       connectionState.appId = bot.appId;
       connectionState.connectedAt = Date.now();
@@ -448,6 +472,9 @@ export async function bootstrapGateway(options: {
 
     bot.on('resumed', () => {
       if (epoch !== connectionEpoch || disposed) return;
+      fatalCloseStopped = false;
+      watchdog.onConnected();
+      watchdog.attachCurrentSocket((bot as unknown as GatewayBotLike)?.gateway?.currentWs);
       connectionState.status = 'connected';
       connectionState.appId = bot.appId;
       connectionState.connectedAt = Date.now();
@@ -458,6 +485,7 @@ export async function bootstrapGateway(options: {
 
     bot.on('error', (err) => {
       if (epoch !== connectionEpoch || disposed) return;
+      watchdog.onProgress();
       connectionState.lastError = err.message;
       if (connectionState.status !== 'connected') {
         connectionState.status = 'error';
@@ -468,6 +496,7 @@ export async function bootstrapGateway(options: {
     try {
       bot.on('disconnected', (evt) => {
         if (epoch !== connectionEpoch || disposed) return;
+        watchdog.onProgress();
         connectionState.lastCloseCode = evt.code;
         if ((evt.code === 4914 || evt.code === 4915) && !disposed) {
           const nextIntents = customIntents === undefined
@@ -477,13 +506,23 @@ export async function bootstrapGateway(options: {
               : undefined;
           if (nextIntents !== undefined) {
             logger.warn(`[qq/gateway] 网关以 intents 限制断开 (code=${evt.code})，降级 intents=0x${nextIntents.toString(16)} 重试`);
-            void startConnection(config.appId, config.appSecret, nextIntents);
+            void startConnection(config.appId, config.appSecret, nextIntents, { preserveBackoff: true });
             return;
           }
+          fatalCloseStopped = true;
+          watchdog.cancelReconnect();
+          connectionState.status = 'error';
+          connectionState.lastError = evt.reason || `网关权限受限或机器人已下线 (${evt.code})`;
+          logger.error(`[qq/gateway] 收到不可自动恢复断线码 (${evt.code})，停止自动重连`);
+          return;
         }
         connectionState.status = evt.willReconnect ? 'connecting' : 'disconnected';
         if (evt.reason) connectionState.lastError = `连接断开 (${evt.code}): ${evt.reason}`;
         logger.warn(`[qq/gateway] QQBot 断线 (code=${evt.code}, willReconnect=${evt.willReconnect}): ${evt.reason}`);
+        if (!evt.willReconnect && !disposed) {
+          connectionState.status = 'connecting';
+          watchdog.scheduleReconnect(`网关断开且底层未自动重连 (code=${evt.code})`);
+        }
       });
     } catch {
       // Older transport guard
@@ -503,7 +542,12 @@ export async function bootstrapGateway(options: {
     }
   };
 
-  const startConnection = async (appId: string, appSecret: string, customIntents?: number): Promise<QQConnectionStatus> => {
+  const startConnection = async (
+    appId: string,
+    appSecret: string,
+    customIntents?: number,
+    opts?: { preserveBackoff?: boolean },
+  ): Promise<QQConnectionStatus> => {
     stopActiveBot();
     const cleanId = appId.trim();
     const cleanSecret = appSecret.trim();
@@ -511,6 +555,13 @@ export async function bootstrapGateway(options: {
     config.appSecret = cleanSecret;
     runtime.appId = cleanId;
     runtime.configureQQ(config);
+
+    activeIntents = customIntents;
+    if (!opts?.preserveBackoff) {
+      fatalCloseStopped = false;
+      watchdog.resetBackoff();
+    }
+    watchdog.onConnectionStarting();
 
     if (disposed || config.zeta?.connectQQ === false || !cleanId || !cleanSecret) {
       connectionState.status = 'unbound';
@@ -541,19 +592,31 @@ export async function bootstrapGateway(options: {
     wireBot(bot, epoch, customIntents);
     activeBot = bot;
 
-    bot.start().catch((err) => {
-      if (epoch !== connectionEpoch || disposed) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      connectionState.status = 'error';
-      connectionState.lastError = msg;
-      logger.error(`[qq/gateway] 启动 QQ 网关失败: ${msg}`);
-    });
+    bot.start()
+      .then(() => {
+        if (epoch !== connectionEpoch || disposed || fatalCloseStopped) return;
+        connectionState.status = 'connecting';
+        watchdog.scheduleReconnect('QQ 网关连接意外结束');
+      })
+      .catch((err) => {
+        if (epoch !== connectionEpoch || disposed || fatalCloseStopped) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        connectionState.status = 'connecting';
+        connectionState.lastError = msg;
+        logger.error(`[qq/gateway] 启动或保持 QQ 网关失败: ${msg}`);
+        const isAuthError = /HTTP (400|401|403)/.test(msg);
+        watchdog.scheduleReconnect(
+          `QQ 网关启动失败: ${msg}`,
+          isAuthError ? { minDelayMs: 60_000 } : undefined,
+        );
+      });
 
     return { ...connectionState };
   };
 
   const stopCleanup = startMediaCleanup(mediaRoot, config.media.ttlHours, logger);
   rotator.start();
+  watchdog.start();
 
   const connect = config.zeta?.connectQQ !== false && Boolean(config.appId.trim() && config.appSecret.trim());
   if (connect) {
@@ -571,6 +634,8 @@ export async function bootstrapGateway(options: {
     reconnect: (appId?: string, appSecret?: string) =>
       startConnection(appId ?? config.appId, appSecret ?? config.appSecret),
     disconnect: async () => {
+      fatalCloseStopped = false;
+      watchdog.cancelReconnect();
       stopActiveBot();
       connectionState.status = 'unbound';
       connectionState.lastError = undefined;
@@ -578,6 +643,7 @@ export async function bootstrapGateway(options: {
     },
     dispose: async () => {
       disposed = true;
+      watchdog.stop();
       stopCleanup();
       await rotator.dispose();
       batcher.dispose();

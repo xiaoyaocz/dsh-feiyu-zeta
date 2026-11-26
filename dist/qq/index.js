@@ -13,5 +13,6 @@ export * from "./commands.js";
 export * from "./outbound-buffer.js";
 export * from "./outbound.js";
 export * from "./inbound.js";
+export * from "./gateway-watchdog.js";
 export * from "./gateway.js";
 //# sourceMappingURL=index.js.map

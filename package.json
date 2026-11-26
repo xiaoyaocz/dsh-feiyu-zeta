@@ -1,6 +1,6 @@
 {
   "name": "dsh-feiyu-zeta",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "icon": "./assets/icons/qq_logo.svg",
   "description": "大肥鱼 1.0（dsh-feiyu-zeta）：拥有统一记忆、人物关系、原生多模态感知、纯净人格与自主生活的 DeepSeek Harness QQ 陪伴插件。",
   "type": "module",
