@@ -1,215 +1,211 @@
-/**
- * QQ Bot 绑定服务 — 扫码状态机（宿主内唯一事实源）
- *
- * - 协议轮询只在宿主执行（appSecret 解密后绝不出宿主进程）
- * - 端内绑定页（bind-routes）只读投影本服务状态
- * - 生命周期可取消（HMR / 插件卸载时 abort 轮询，不留孤儿任务）
- * - refresh() 仅废弃当前二维码任务并重建（用户点击「刷新二维码」）
- */
+import type { Context } from '@deepseek-ai/cordis';
 import { startQrConnect } from '@tencent-connect/qqbot-connector';
-import type { QrConnectCallbacks, QrConnectCredentials, QrConnectOptions } from '@tencent-connect/qqbot-connector';
+import type { ImQQBotConfig } from '../config.ts';
+import type { BindStateWire, QQConnectionStatus } from '../shared/bind-protocol.ts';
 import type { Logger } from '../types.ts';
-import type { QrPresenter } from './presenters.ts';
-import { renderQrSvgDataUrl } from './qr-svg.ts';
-import type { SetupCredentials } from './persist.ts';
+import { persistQqCredentials, updatePluginConfig } from './persist.ts';
+import { renderQrSvg } from './qr-svg.ts';
 
-/** connector 连接函数签名（可注入便于测试） */
-export type ConnectFn = (callbacks: QrConnectCallbacks, options?: QrConnectOptions) => () => void;
-
-/** 绑定状态机相位 */
-export type BindPhase =
-  | { kind: 'idle' }
-  | { kind: 'waiting'; url: string; qrSvg?: string; issuedAt: number }
-  | { kind: 'saving' }
-  | { kind: 'failed'; reason: string };
-
-/** HTTP 路由序列化形态（线上协议，供端内绑定页消费） */
-export type BindStateWire =
-  | { phase: 'starting' }
-  | { phase: 'waiting'; url: string; qrSvg?: string; issuedAt: number }
-  | { phase: 'saving' }
-  | { phase: 'failed'; reason: string };
-
-/** 构造参数 */
-export interface BindingServiceOptions {
-  /** 调用来源标识，拼入二维码 URL */
-  source: string;
-  logger: Logger;
-  /** connector 注入点（默认真实实现） */
-  connect?: ConnectFn;
-  /** 二维码渲染注入点（默认真实实现） */
-  renderQr?: typeof renderQrSvgDataUrl;
+export interface BindingServiceHooks {
+  onCredentialsChanged?: (appId: string, appSecret: string) => Promise<void> | void;
+  onConfigChanged?: (patch: Partial<ImQQBotConfig>) => Promise<void> | void;
+  getConnectionStatus?: () => QQConnectionStatus;
 }
 
-/**
- * 单个绑定会话的状态机。
- *
- * start() 幂等；refresh() 通过 abort 当前 connectOnce 使 run 循环
- * 重建绑定任务（新二维码）；dispose() 终止一切轮询。
- */
 export class BindingService {
-  private phase: BindPhase = { kind: 'idle' };
-  private readonly listeners = new Set<() => void>();
-  private readonly presenters: QrPresenter[] = [];
-  private readonly connectFn: ConnectFn;
-  private readonly renderQrFn: typeof renderQrSvgDataUrl;
-  private readonly source: string;
-  private readonly logger: Logger;
-
-  private readonly lifetime = new AbortController();
-  private refreshCtl: AbortController | null = null;
-  private runId = 0;
-  private startPromise: Promise<SetupCredentials | null> | null = null;
+  private state: BindStateWire;
+  private stopQr?: () => void;
   private disposed = false;
 
-  constructor(options: BindingServiceOptions) {
-    this.source = options.source;
-    this.logger = options.logger;
-    this.connectFn = options.connect ?? startQrConnect;
-    this.renderQrFn = options.renderQr ?? renderQrSvgDataUrl;
+  constructor(
+    private readonly ctx: Context,
+    private config: ImQQBotConfig,
+    private readonly logger?: Logger,
+    private readonly hooks?: BindingServiceHooks,
+  ) {
+    this.state = config.appId.trim() && config.appSecret.trim()
+      ? { phase: 'bound', appId: config.appId.trim() }
+      : { phase: 'starting' };
   }
 
-  /** 当前相位（路由轮询读取） */
-  get currentPhase(): BindPhase {
-    return this.phase;
+  getState(): BindStateWire {
+    if (this.config.appId.trim() && this.config.appSecret.trim() && (this.state.phase === 'starting' || this.state.phase === 'bound')) {
+      return {
+        phase: 'bound',
+        appId: this.config.appId.trim(),
+        ...(this.hooks?.getConnectionStatus ? { connection: this.hooks.getConnectionStatus() } : {}),
+      };
+    }
+    return this.state;
   }
 
-  /** 状态订阅（预留给 SSE 推送等增强） */
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
-
-  /** 挂载呈现策略（须在 start() 前调用） */
-  attach(presenter: QrPresenter): void {
-    this.presenters.push(presenter);
-  }
-
-  /** 序列化为线上协议 */
-  wireState(): BindStateWire {
-    switch (this.phase.kind) {
-      case 'idle':
-        return { phase: 'starting' };
-      case 'waiting':
-        return { phase: 'waiting', url: this.phase.url, qrSvg: this.phase.qrSvg, issuedAt: this.phase.issuedAt };
-      case 'saving':
-        return { phase: 'saving' };
-      case 'failed':
-        return { phase: 'failed', reason: this.phase.reason };
+  updateConfigRef(nextConfig: ImQQBotConfig): void {
+    this.config = nextConfig;
+    if (nextConfig.appId.trim() && nextConfig.appSecret.trim()) {
+      this.stopQr?.();
+      this.stopQr = undefined;
+      this.state = { phase: 'bound', appId: nextConfig.appId.trim() };
+    } else if (this.state.phase === 'bound') {
+      this.state = { phase: 'starting' };
     }
   }
 
-  /** 启动绑定流程（幂等） */
-  start(): Promise<SetupCredentials | null> {
-    if (this.startPromise === null) {
-      this.startPromise = this.run().finally(() => {
-        this.refreshCtl = null;
-      });
-    }
-    return this.startPromise;
-  }
+  refreshQr(): BindStateWire {
+    if (this.disposed) return this.state;
+    this.stopQr?.();
+    this.stopQr = undefined;
+    this.state = { phase: 'starting' };
 
-  /** 用户请求刷新：废弃当前二维码任务，run 循环会重建 */
-  refresh(): void {
-    if (this.disposed || this.startPromise === null) return;
-    console.log('正在刷新二维码…\n');
-    this.refreshCtl?.abort();
-  }
-
-  /** 终止绑定（插件卸载 / HMR 接管 / 替换） */
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.refreshCtl?.abort();
-    this.lifetime.abort();
-    this.presenters.length = 0;
-    this.listeners.clear();
-  }
-
-  private async run(): Promise<SetupCredentials | null> {
-    while (!this.disposed) {
-      const generation = ++this.runId;
-      let credentials: SetupCredentials | null;
-      try {
-        credentials = await this.connectOnce(generation);
-      } catch (err) {
-        if (this.disposed) return null;
-        const reason = err instanceof Error ? err.message : String(err);
-        this.setPhase({ kind: 'failed', reason });
-        console.error(`[im-qqbot] 扫码绑定失败: ${reason}`);
-        return null;
-      }
-      if (this.disposed) return null;
-      if (credentials !== null) {
-        console.log(`\n✔ 扫码绑定成功! AppID: ${credentials.appId}\n`);
-        this.setPhase({ kind: 'saving' });
-        return credentials;
-      }
-      // null = refresh 触发的重启或空凭据软失败，循环重建新二维码任务
-    }
-    return null;
-  }
-
-  private connectOnce(generation: number): Promise<SetupCredentials | null> {
-    return new Promise((resolve, reject) => {
-      const refreshCtl = new AbortController();
-      this.refreshCtl = refreshCtl;
-      const signal = AbortSignal.any([this.lifetime.signal, refreshCtl.signal]);
-
-      this.connectFn(
-        {
-          onSuccess: (credentials: QrConnectCredentials[]) => {
-            const cred = credentials[0];
-            if (!cred) {
-              // 软失败：以 failed 终结（不进入 refresh 循环，避免无限重试）
-              reject(new Error('扫码未返回有效凭据'));
-              return;
-            }
-            resolve({ appId: cred.appId, appSecret: cred.appSecret });
-          },
-          onFailure: (error: Error) => {
-            // refresh / dispose 触发的取消按「重启」或「静默退出」处理
-            if (this.lifetime.signal.aborted || refreshCtl.signal.aborted) {
-              resolve(null);
-              return;
-            }
-            reject(error);
-          },
-          onQrDisplayed: (url: string) => { void this.handleQrDisplayed(generation, url); },
-          onQrExpired: () => { this.handleQrExpired(generation); },
-        },
-        {
-          displayQrCodeToConsole: this.presenters.some((p) => p.printQrToConsole),
-          signal,
-          source: this.source,
-        },
-      );
-    });
-  }
-
-  private async handleQrDisplayed(generation: number, url: string): Promise<void> {
-    // 终端链接指引先于 SVG 渲染：指引是二维码渲染错位时的自救通道，
-    // 必须与 connector 的二维码打印同步衔接，不隔任何异步间隙
-    for (const presenter of this.presenters) presenter.onQrDisplayed(url);
-
-    let qrSvg: string | undefined;
     try {
-      qrSvg = await this.renderQrFn(url);
-    } catch (err) {
-      this.logger.warn(`im-qqbot: 二维码 SVG 渲染失败（页面将降级为链接）: ${err instanceof Error ? err.message : String(err)}`);
+      this.stopQr = startQrConnect(
+        {
+          onQrDisplayed: (url) => {
+            void renderQrSvg(url)
+              .then((qrSvg) => {
+                if (!this.disposed && (this.state.phase === 'starting' || this.state.phase === 'waiting')) {
+                  this.state = { phase: 'waiting', url, qrSvg, issuedAt: Date.now() };
+                }
+              })
+              .catch(() => {
+                if (!this.disposed && (this.state.phase === 'starting' || this.state.phase === 'waiting')) {
+                  this.state = { phase: 'waiting', url, issuedAt: Date.now() };
+                }
+              });
+          },
+          onQrExpired: () => {
+            if (!this.disposed && this.state.phase === 'waiting') {
+              this.state = { phase: 'starting' };
+            }
+          },
+          onSuccess: (credentials) => {
+            const first = credentials[0];
+            if (!first?.appId || !first?.appSecret) {
+              this.state = { phase: 'failed', reason: '扫码成功但未返回有效凭据' };
+              return;
+            }
+            this.state = { phase: 'saving' };
+            void this.saveCredentials(first.appId, first.appSecret, first.userOpenid);
+          },
+          onFailure: (error) => {
+            if (this.state.phase !== 'bound') {
+              this.state = { phase: 'failed', reason: error.message || '扫码绑定失败' };
+            }
+          },
+        },
+        { displayQrCodeToConsole: false, source: 'dsh-feiyu-zeta' },
+      );
+    } catch (error) {
+      this.state = { phase: 'failed', reason: error instanceof Error ? error.message : String(error) };
     }
-    // 渲染期间可能已被 refresh/dispose 淘汰
-    if (generation !== this.runId || this.disposed) return;
-    this.setPhase({ kind: 'waiting', url, qrSvg, issuedAt: Date.now() });
+
+    return this.state;
   }
 
-  private handleQrExpired(generation: number): void {
-    if (generation !== this.runId) return;
-    for (const presenter of this.presenters) presenter.onQrExpired?.();
+  async manualBind(appId: string, appSecret: string): Promise<BindStateWire> {
+    const id = appId.trim();
+    const secret = appSecret.trim();
+    if (!id || !secret) {
+      this.state = { phase: 'failed', reason: '请填写完整的 AppID 和 AppSecret' };
+      return this.state;
+    }
+    this.stopQr?.();
+    this.stopQr = undefined;
+    this.state = { phase: 'saving' };
+    return this.saveCredentials(id, secret);
   }
 
-  private setPhase(phase: BindPhase): void {
-    this.phase = phase;
-    for (const listener of this.listeners) listener();
+  async unbind(): Promise<BindStateWire> {
+    this.stopQr?.();
+    this.stopQr = undefined;
+    this.state = { phase: 'saving' };
+    this.config.appId = '';
+    this.config.appSecret = '';
+    await this.hooks?.onCredentialsChanged?.('', '');
+    await persistQqCredentials(this.ctx, '', '', { logger: this.logger }).catch((err) => {
+      this.logger?.warn(`[setup] 清除凭据持久化失败: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    this.state = { phase: 'starting' };
+    return this.state;
+  }
+
+  async applyConfigPatch(rawPatch: Record<string, unknown>): Promise<boolean> {
+    const patch: Partial<ImQQBotConfig> = {};
+    if (typeof rawPatch.requireMention === 'boolean') patch.requireMention = rawPatch.requireMention;
+    if (typeof rawPatch.multiBubble === 'boolean') patch.multiBubble = rawPatch.multiBubble;
+    if (typeof rawPatch.streaming === 'boolean') patch.streaming = rawPatch.streaming;
+    if (typeof rawPatch.historyLimit === 'number') patch.historyLimit = rawPatch.historyLimit;
+    if (typeof rawPatch.provider === 'string') patch.provider = rawPatch.provider.trim();
+    if (typeof rawPatch.model === 'string') patch.model = rawPatch.model.trim();
+    if (typeof rawPatch.preset === 'string') patch.preset = rawPatch.preset.trim();
+    if (typeof rawPatch.groupPrompt === 'string') patch.groupPrompt = rawPatch.groupPrompt;
+    if (typeof rawPatch.directPrompt === 'string') patch.directPrompt = rawPatch.directPrompt;
+
+    if (rawPatch.access && typeof rawPatch.access === 'object') {
+      const a = rawPatch.access as Record<string, unknown>;
+      patch.access = {
+        ...this.config.access,
+        ...(a.c2cMode === 'open' || a.c2cMode === 'allowlist' || a.c2cMode === 'disabled' ? { c2cMode: a.c2cMode } : {}),
+        ...(Array.isArray(a.c2cAllow) ? { c2cAllow: a.c2cAllow.filter((s): s is string => typeof s === 'string') } : {}),
+        ...(a.groupMode === 'open' || a.groupMode === 'allowlist' || a.groupMode === 'disabled' ? { groupMode: a.groupMode } : {}),
+        ...(Array.isArray(a.groupAllow) ? { groupAllow: a.groupAllow.filter((s): s is string => typeof s === 'string') } : {}),
+      };
+    }
+
+    if (rawPatch.vision && typeof rawPatch.vision === 'object') {
+      const v = rawPatch.vision as Record<string, unknown>;
+      patch.vision = {
+        ...this.config.vision,
+        ...(typeof v.enabled === 'boolean' ? { enabled: v.enabled } : {}),
+        ...(typeof v.provider === 'string' ? { provider: v.provider.trim() } : {}),
+        ...(typeof v.model === 'string' ? { model: v.model.trim() } : {}),
+      };
+    }
+
+    if (rawPatch.media && typeof rawPatch.media === 'object') {
+      const m = rawPatch.media as Record<string, unknown>;
+      patch.media = {
+        ...this.config.media,
+        ...(typeof m.enabled === 'boolean' ? { enabled: m.enabled } : {}),
+        ...(typeof m.maxMB === 'number' ? { maxMB: m.maxMB } : {}),
+        ...(typeof m.ttlHours === 'number' ? { ttlHours: m.ttlHours } : {}),
+      };
+    }
+
+    Object.assign(this.config, patch);
+    await this.hooks?.onConfigChanged?.(patch);
+    return updatePluginConfig(this.ctx, patch, { logger: this.logger });
+  }
+
+  private async saveCredentials(appId: string, appSecret: string, userOpenid?: string): Promise<BindStateWire> {
+    try {
+      this.config.appId = appId;
+      this.config.appSecret = appSecret;
+      if (userOpenid) {
+        if (this.config.access.c2cMode === 'disabled') {
+          this.config.access.c2cMode = 'open';
+        } else if (this.config.access.c2cMode === 'allowlist' && !this.config.access.c2cAllow.includes(userOpenid)) {
+          this.config.access.c2cAllow = [...this.config.access.c2cAllow, userOpenid];
+        }
+      }
+      await persistQqCredentials(this.ctx, appId, appSecret, { userOpenid, logger: this.logger });
+      await this.hooks?.onCredentialsChanged?.(appId, appSecret);
+      this.state = {
+        phase: 'bound',
+        appId,
+        ...(this.hooks?.getConnectionStatus ? { connection: this.hooks.getConnectionStatus() } : {}),
+      };
+      return this.state;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger?.error(`[setup] 保存 QQ 凭据失败: ${msg}`);
+      this.state = { phase: 'failed', reason: msg };
+      return this.state;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.stopQr?.();
+    this.stopQr = undefined;
   }
 }

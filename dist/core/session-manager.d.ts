@@ -1,0 +1,72 @@
+import type { Context } from '@deepseek-ai/cordis';
+import type { ImQQBotConfig } from '../config.ts';
+import type { ChatScope, Logger, ReplyTarget } from '../types.ts';
+import { ModelResolver, type ModelEntry, type ModelRoute } from './model-resolver.ts';
+import type { CompactOutcome, DshAgent, DshAgentRegistry, PresetComposition, PresetEntry, PresetSwitchOutcome, SessionRecord, SessionStatus, TokenUsageStats } from './session-types.ts';
+import type { QuestionChannel } from '../qq/interactions.ts';
+import type { ApprovalChannel } from '../qq/interactions.ts';
+export declare class SessionManager {
+    private readonly ctx;
+    private readonly agents;
+    private readonly config;
+    private readonly logger;
+    private sessions;
+    private readonly evictor;
+    readonly modelResolver: ModelResolver;
+    private readonly modelUpdates;
+    questionChannel?: QuestionChannel;
+    approvalChannel?: ApprovalChannel;
+    waitForReplies?: (sessionId: string, signal?: AbortSignal) => Promise<void>;
+    onComposeAgent?: (agentCtx: Context, agent: DshAgent) => void;
+    onBeforeDropSession?: (conversationKey: string) => Promise<void> | void;
+    constructor(ctx: Context, agents: DshAgentRegistry, config: ImQQBotConfig, logger: Logger, dataDir: string);
+    private conversationKey;
+    private getService;
+    private getPresetsService;
+    private resolvePersistedPreset;
+    getEffectiveModel(scope: ChatScope, peerId: string): ModelRoute | undefined;
+    getEffectivePreset(scope: ChatScope, peerId: string): string | undefined;
+    private getEffectivePresetByKey;
+    listPresets(): Promise<PresetEntry[]>;
+    setModelOverride(scope: ChatScope, peerId: string, route: ModelRoute): Promise<void>;
+    setPresetOverride(scope: ChatScope, peerId: string, presetId: string): Promise<PresetSwitchOutcome>;
+    clearPresetOverride(scope: ChatScope, peerId: string): Promise<PresetSwitchOutcome>;
+    clearModelOverride(scope: ChatScope, peerId: string): void;
+    listAvailableModels(): Promise<ModelEntry[]>;
+    listProviders(): string[];
+    getSessionRecord(scope: ChatScope, peerId: string): SessionRecord | undefined;
+    listSessionRecords(): SessionRecord[];
+    getRecentExchanges(scope: ChatScope, peerId: string, maxMessages?: number): Array<{
+        role: 'user' | 'assistant';
+        text: string;
+    }>;
+    currentSessionIdFor(scope: ChatScope, peerId: string): string;
+    getStatus(scope: ChatScope, peerId: string): SessionStatus;
+    private sessionEvents;
+    getTokenUsage(scope: ChatScope, peerId: string): TokenUsageStats;
+    exportMarkdown(scope: ChatScope, peerId: string): string;
+    private countMessages;
+    private sessionKey;
+    private projection;
+    private presetForAgent;
+    currentModel(record: SessionRecord): ModelRoute | undefined;
+    private alignModel;
+    private deriveSessionId;
+    private currentSessionId;
+    composeAgentSetup(presetId?: string, required?: boolean): Promise<PresetComposition>;
+    getOrCreate(scope: ChatScope, peerId: string, senderId: string, replyTarget: ReplyTarget): Promise<SessionRecord>;
+    findBySessionId(sessionId: string): SessionRecord | undefined;
+    findByAgent(agent: DshAgent): SessionRecord | undefined;
+    interrupt(scope: ChatScope, peerId: string): void;
+    remove(scope: ChatScope, peerId: string, options?: {
+        skipBeforeDrop?: boolean;
+    }): Promise<{
+        previousSessionId: string;
+        nextSessionId: string;
+    }>;
+    compact(scope: ChatScope, peerId: string): Promise<CompactOutcome>;
+    disposeAll(): Promise<void>;
+    quiesce(): Promise<void>;
+    get size(): number;
+}
+//# sourceMappingURL=session-manager.d.ts.map

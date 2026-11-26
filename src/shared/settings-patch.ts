@@ -1,9 +1,19 @@
-/** Deep partial settings merge. Arrays replace; neither input is mutated. */
-export function mergeSettingsPatch(current: unknown, patch: unknown, depth = 0): unknown {
-  if (depth > 12) throw new Error('设置修改层级过深');
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
-  const entries = Object.entries(patch);
-  if (entries.some(([key]) => ['__proto__', 'prototype', 'constructor'].includes(key))) throw new Error('设置字段无效');
-  const base = current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {};
-  return Object.fromEntries([...Object.entries(base).filter(([key]) => !Object.hasOwn(patch, key)), ...entries.map(([key, value]) => [key, mergeSettingsPatch(base[key], value, depth + 1)])]);
+const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
+
+export const SENSITIVE_SETTINGS_NOTICE = '修改运行配置将直接生效并持久化';
+
+export function mergeSettingsPatch(base: unknown, patch: unknown): unknown {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !base || typeof base !== 'object' || Array.isArray(base)) {
+    return patch;
+  }
+  const result: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+    if (FORBIDDEN.has(key) || value === undefined) continue;
+    result[key] = mergeSettingsPatch(result[key], value);
+  }
+  return result;
+}
+
+export function applySettingsPatch<T>(base: T, patch: Record<string, unknown>): T {
+  return mergeSettingsPatch(base, patch) as T;
 }

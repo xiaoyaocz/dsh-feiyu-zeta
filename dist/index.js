@@ -1,75 +1,177 @@
+import { join, resolve } from 'node:path';
 import { ConfigSchema } from "./config.js";
-import { bootstrapGateway } from "./gateway/index.js";
-import { getProfileDir, resolveEnv } from "./shared/index.js";
-import { ensureCredentials, persistCredentialsToProfile, registerBoundCredentialRoutes } from "./setup/index.js";
-import { createZeta } from "./zeta/index.js";
-// ── Cordis 插件元数据 ──
+import { CompanionRuntime } from "./core/runtime.js";
+import { CompanionState } from "./core/state.js";
+import { MemoryDistiller } from "./memory/distiller.js";
+import { MemoryEngine } from "./memory/engine.js";
+import { registerMemoryTools } from "./memory/tools.js";
+import { BackupCoordinator } from "./modules/backup.js";
+import { registerBrowserTools } from "./modules/browser.js";
+import { DeploymentManager, registerDeploymentTools } from "./modules/deployments.js";
+import { ImageManager, registerImageTools } from "./modules/images.js";
+import { LifeCoordinator } from "./modules/life.js";
+import { MemeManager, registerMemeTools } from "./modules/memes.js";
+import { PersonaPhotoStore, registerPersonaPhotoTool } from "./modules/persona-photo.js";
+import { registerSettingsTools } from "./modules/settings-tools.js";
+import { registerSpeechTools } from "./modules/speech.js";
+import { registerCompanionApiRoutes } from "./api/routes.js";
+import { registerIdentityTools } from "./persona/tools.js";
+import { bootstrapGateway } from "./qq/gateway.js";
+import { BindingService, registerBindRoutes } from "./setup/index.js";
+import { resolveDshHome, resolveEnv } from "./shared/utils.js";
 export const name = 'dsh-feiyu-zeta';
-export const inject = ['agents', 'sessions', 'tools', 'systemPrompt', 'storageDomain', 'credentials', 'schedule', 'sessionController', 'sessionPersistence', 'sessionQuery', 'sessionProjections', 'attachments', 'agentPresets', 'connection', 'configEditor', 'settings', 'llm'];
 export const Config = ConfigSchema;
-// ── 插件主体 ──
-export async function apply(ctx, config) {
-    const agents = ctx.agents;
-    const logger = ctx.logger ?? console;
-    let appId = resolveEnv(config.appId, 'QQBOT_APPID');
-    let appSecret = resolveEnv(config.appSecret, 'QQBOT_SECRET');
-    const zeta = await createZeta(ctx, appId, config.zeta?.dataDir);
-    zeta.configureQQ({ ...config, appId, appSecret });
-    const migration = zeta.state.migration;
-    if (migration?.status === 'complete' && migration.activationPending && config.zeta?.connectQQ !== false && zeta.dataDir === migration.dataRoot)
-        await zeta.state.setMigration({ ...migration, activationPending: false, qqPaused: false, restartRequired: false });
-    if (zeta.state.migration?.status === 'restoring') {
-        logger.warn('迁移尚未完成，请先在备份页继续恢复，QQ连接保持关闭');
-        return;
-    }
-    if (config.zeta?.connectQQ === false) {
-        logger.info('dsh-feiyu-zeta功能已加载，QQ网关按配置关闭');
-        return;
-    }
-    // ── 凭据缺失时唤起扫码绑定 ──
-    if (!appId || !appSecret) {
-        logger.info('凭据未配置，启动扫码绑定...');
-        // 关键：不 await 扫码结果。boot 会等 Loader 树稳定（loader.await()），
-        // 无限期等待用户扫码会阻塞 Host ready——Desktop 界面无法进入、
-        // Web 的 URL 延迟输出。绑定编排（路由/呈现/生命周期）在
-        // ensureCredentials 的同步阶段即完成，凭据就绪后由异步链接管。
-        void ensureCredentials(ctx, { logger, config: { ...config } })
-            .then((credentials) => {
-            if (!credentials) {
-                // null 包括：扫码取消、手动提交（已另行持久化）、流程失败
-                logger.info('扫码绑定流程结束（未获取凭据或已手动配置）');
-                return;
-            }
-            // 持久化到 profile：成功则等待热更新重载，失败则用凭据直接启动。
-            // 注意：不写入 process.env——resolveEnv 的 env 回退属于用户显式
-            // export 的配置语义，运行时写入会与解绑清理不对齐（解绑后 HMR
-            // 重载的新 fiber 仍从 env 读到旧凭据，状态停留 bound）
-            const persisted = persistCredentialsToProfile(credentials, getProfileDir() ?? undefined, logger);
-            if (persisted) {
-                // 写入 cordis.patch.yml 会触发 dsh 热更新，自动重新加载本插件。
-                logger.info('配置已保存，等待热更新重新加载...');
-                return;
-            }
-            logger.warn('凭据未能持久化，本次进程将使用环境变量凭据启动（重启后需重新绑定）');
-            // 本 fiber 已激活（ctx 有效），直接以凭据启动网关
-            void bootstrapGateway(ctx, agents, {
-                ...config,
-                appId: credentials.appId,
-                appSecret: credentials.appSecret,
-            }, logger, zeta).catch((err) => {
-                logger.error(`网关启动失败: ${err instanceof Error ? err.message : String(err)}`);
-            });
-        })
-            .catch((err) => {
-            // 全兜：unhandled rejection 会被宿主 fail-loud 判致命
-            logger.error(`扫码绑定流程异常: ${err instanceof Error ? err.message : String(err)}`);
-        });
-        // apply 立即完成，插件 fiber 进入 ACTIVE，Host ready 不再被阻塞
-        return;
-    }
-    // 已绑定：注册常驻路由（状态回显 + 手动编辑/更换凭据 + 配置编辑）
-    registerBoundCredentialRoutes(ctx, logger, appId, { ...config });
-    const resolvedConfig = { ...config, appId, appSecret };
-    await bootstrapGateway(ctx, agents, resolvedConfig, logger, zeta);
+export const inject = [
+    'storageDomain',
+    'credentials',
+    'llm',
+    'tools',
+    'agents',
+    'sessions',
+    'sessionController',
+];
+function makeLogger(ctx, debug) {
+    const base = ctx.logger ?? console;
+    return {
+        info: (msg, ...args) => base.info?.(msg, ...args),
+        warn: (msg, ...args) => base.warn?.(msg, ...args),
+        error: (msg, ...args) => base.error?.(msg, ...args),
+        debug: (msg, ...args) => {
+            if (debug)
+                base.debug?.(msg, ...args);
+        },
+    };
 }
+export async function apply(ctx, config) {
+    const logger = makeLogger(ctx, config.debug);
+    config.appId = resolveEnv(config.appId, 'QQBOT_APPID').trim();
+    config.appSecret = resolveEnv(config.appSecret, 'QQBOT_SECRET').trim();
+    const dataDir = resolve(config.zeta?.dataDir || join(resolveDshHome(), 'zeta'));
+    const state = await CompanionState.open(ctx);
+    const memory = new MemoryEngine(join(dataDir, 'memory', 'companion.db'));
+    const runtime = new CompanionRuntime(ctx, state, memory, config.appId || '', dataDir);
+    runtime.configureQQ(config);
+    runtime.configureAccess(config.access);
+    runtime.install();
+    if (typeof ctx.provide === 'function') {
+        ctx.provide('projectZeta', runtime);
+    }
+    ctx.projectZeta = runtime;
+    const memes = new MemeManager(dataDir);
+    await memes.init();
+    const personaPhoto = await PersonaPhotoStore.open(dataDir);
+    const images = new ImageManager(dataDir);
+    await images.init();
+    const deployments = new DeploymentManager(dataDir);
+    await deployments.init();
+    const distiller = new MemoryDistiller({
+        ctx,
+        engine: memory,
+        logger,
+        getSettings: () => state.settings,
+        onMoodChanged: async (mood) => {
+            await state.setMoodQuietly({ mood }).catch(() => { });
+        },
+        fallbackRoute: () => runtime.gateway?.manager.modelResolver.resolveEffectiveRoute('distill'),
+    });
+    runtime.distiller = distiller;
+    // Register pure companion & service tools
+    registerIdentityTools(runtime);
+    registerMemoryTools(runtime);
+    registerSettingsTools(runtime, () => {
+        runtime.configureAccess(config.access);
+    });
+    registerPersonaPhotoTool(runtime, personaPhoto);
+    registerMemeTools(runtime, memes);
+    registerSpeechTools(runtime);
+    registerImageTools(runtime, images, personaPhoto);
+    registerBrowserTools(runtime);
+    registerDeploymentTools(runtime, deployments);
+    // Start QQ Gateway (also initializes SessionManager used by Life & API)
+    const gateway = await bootstrapGateway({ ctx, config, runtime, logger });
+    // Autonomous Life (uses SessionManager preset/setup composition + pure prompt takeover)
+    const life = new LifeCoordinator({
+        ctx,
+        runtime,
+        logger,
+        composeSetup: (presetId) => gateway.manager.composeAgentSetup(presetId),
+        resolveModel: (explicit) => gateway.manager.modelResolver.resolveEffectiveRoute('life', explicit),
+    });
+    life.registerTools();
+    const backup = new BackupCoordinator(runtime);
+    const bindingService = new BindingService(ctx, config, logger, {
+        onCredentialsChanged: async (appId, appSecret) => {
+            if (appId.trim() && appSecret.trim()) {
+                await gateway.reconnect(appId, appSecret);
+            }
+            else {
+                await gateway.disconnect();
+            }
+        },
+        onConfigChanged: () => {
+            runtime.configureQQ(config);
+            runtime.configureAccess(config.access);
+        },
+        getConnectionStatus: () => gateway.getConnectionStatus(),
+    });
+    // Mount owner web routes cleanly inside Cordis webServer + connection scope
+    ctx.inject(['webServer', 'connection'], (webCtx) => {
+        const server = webCtx.webServer;
+        if (!server)
+            return;
+        webCtx.effect(() => {
+            const disposeBindRoutes = registerBindRoutes({
+                ctx: webCtx,
+                server,
+                bindingService,
+                getConfig: () => config,
+                onReconnect: () => gateway.reconnect(config.appId, config.appSecret),
+            });
+            const disposeApiRoutes = registerCompanionApiRoutes({
+                ctx: webCtx,
+                server,
+                runtime,
+                distiller,
+                rotator: gateway.rotator,
+                memes,
+                personaPhoto,
+                images,
+                deployments,
+                life,
+                backup,
+                getQqConnection: () => gateway.getConnectionStatus(),
+                getQqConfig: () => config,
+                onSettingsChanged: () => {
+                    if (!state.settings.life.enabled)
+                        life.cancel();
+                },
+            });
+            return () => {
+                disposeBindRoutes();
+                disposeApiRoutes();
+            };
+        });
+    });
+    life.start();
+    ctx.effect(() => () => {
+        void (async () => {
+            bindingService.dispose();
+            await life.dispose();
+            await gateway.dispose();
+            distiller.dispose();
+            memes.close();
+            memory.close();
+            await state.close();
+        })();
+    });
+}
+export * from "./config.js";
+export * from "./core/index.js";
+export * from "./memory/index.js";
+export * from "./persona/index.js";
+export * from "./modules/index.js";
+export * from "./qq/index.js";
+export * from "./setup/index.js";
+export * from "./shared/index.js";
+export * from "./types.js";
 //# sourceMappingURL=index.js.map

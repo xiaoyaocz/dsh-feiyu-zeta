@@ -1,71 +1,48 @@
-/**
- * 通用工具函数
- *
- * 纯函数与常量，供插件入口与其他模块复用。
- */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 export const PLUGIN_ROOT = resolve(__dirname, '../..');
-
-/** 插件版本号（从 package.json 读取，供 help/version 等展示真实版本） */
-export const PLUGIN_VERSION = readPluginVersion();
 export const PLUGIN_PACKAGE_NAME = 'dsh-feiyu-zeta';
-/** Legacy package aliases are read-only migration identities. */
-export const PLUGIN_PACKAGE_ALIASES = [PLUGIN_PACKAGE_NAME, 'dsh-zeta'] as const;
+export const PLUGIN_VERSION = readPluginVersion();
 
 function readPluginVersion(): string {
   try {
-    const pkgPath = resolve(PLUGIN_ROOT, 'package.json');
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version ?? '0.0.0';
+    const pkg = JSON.parse(readFileSync(resolve(PLUGIN_ROOT, 'package.json'), 'utf8')) as { version?: string };
+    return pkg.version ?? '1.0.0';
   } catch {
-    return '0.0.0';
+    return '1.0.0';
   }
 }
 
-/**
- * 构造 User-Agent 头
- *
- * 格式: dsh-feiyu-zeta/{version} (Node/{nodeVersion}; {platform})
- */
 export function buildUserAgent(): string {
   return `${PLUGIN_PACKAGE_NAME}/${PLUGIN_VERSION} (Node/${process.versions.node}; ${os.platform()})`;
 }
 
-/**
- * 从插件安装路径推导 profile 目录
- *
- * 主策略：逐级向上探测 profile 标志文件（cordis.patch.yml / pnpm-workspace.yaml）。
- * Desktop profile 使用 pnpm workspace 布局（profiles/desktop/dependencies/
- * node_modules/.pnpm/<pkg>/node_modules/...），插件嵌套于多级 node_modules，
- * 仅按 node_modules 匹配会命中内层目录而返回错误位置。
- *
- * 兜底：无标志文件时沿用旧启发式（名为 node_modules 的目录的父目录），
- * 覆盖 CLI profile 的浅层 npm 布局与未写入过 patch 的全新 profile。
- *
- * @param baseDir - 起始目录，缺省为插件根（可注入便于测试）
- */
+export function resolveDshHome(): string {
+  const fromEnv = process.env.DSH_HOME?.trim();
+  if (fromEnv) {
+    if (fromEnv === '~') return os.homedir();
+    if (fromEnv.startsWith('~/') || fromEnv.startsWith('~\\')) return resolve(join(os.homedir(), fromEnv.slice(2)));
+    return resolve(fromEnv);
+  }
+  return resolve(join(os.homedir(), '.dsh'));
+}
+
 export function getProfileDir(baseDir: string = PLUGIN_ROOT): string | null {
-  // 主策略：跨过 node_modules 边界后，优先命中 cordis.patch.yml（凭据写入
-  // 目标），其次 pnpm-workspace.yaml。跨越守卫是关键——插件包自身随包携带
-  // cordis.patch.yml（dsh.bundle.patch 分发物）、源码 checkout 根也有同名
-  // 仓库文件，二者都会让「从 PLUGIN_ROOT 起步的探测」命中插件自己；只有
-  // 位于 node_modules 之上的目录才可能是拥有该插件的 profile。
   const byPatch = findProfileAncestor(baseDir, (dir) =>
-    existsSync(resolve(dir, 'cordis.patch.yml')) ? dir : null);
+    existsSync(resolve(dir, 'cordis.patch.yml')) ? dir : null,
+  );
   if (byPatch !== null) return byPatch;
 
   const byWorkspace = findProfileAncestor(baseDir, (dir) =>
-    existsSync(resolve(dir, 'pnpm-workspace.yaml')) ? dir : null);
+    existsSync(resolve(dir, 'pnpm-workspace.yaml')) ? dir : null,
+  );
   if (byWorkspace !== null) return byWorkspace;
 
-  // 兜底：npm 浅层布局 / 尚未写入任何标志文件的全新 profile
-  // （第一个 node_modules 目录的父目录，与旧版行为一致）
   let dir = baseDir;
   for (let i = 0; i < 32; i++) {
     if (basename(dir) === 'node_modules') return dirname(dir);
@@ -73,14 +50,57 @@ export function getProfileDir(baseDir: string = PLUGIN_ROOT): string | null {
     if (parent === dir) break;
     dir = parent;
   }
+  return findProfileBySymlink(baseDir);
+}
+
+function currentProfileName(): string | undefined {
+  if ((process.versions as { electron?: string }).electron !== undefined) return 'desktop';
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] ?? '';
+    if (arg === '--profile') {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('-')) return next;
+    } else if (arg.startsWith('--profile=')) {
+      return arg.slice('--profile='.length);
+    }
+  }
+  return undefined;
+}
+
+function findProfileBySymlink(baseDir: string): string | null {
+  const profilesRoot = resolve(resolveDshHome(), 'profiles');
+  if (!existsSync(profilesRoot)) return null;
+  let realBase: string;
+  try {
+    realBase = realpathSync(baseDir);
+  } catch {
+    return null;
+  }
+  const match = (name: string): string | null => {
+    const linked = resolve(profilesRoot, name, 'node_modules', PLUGIN_PACKAGE_NAME);
+    try {
+      return realpathSync(linked) === realBase ? resolve(profilesRoot, name) : null;
+    } catch {
+      return null;
+    }
+  };
+  const current = currentProfileName();
+  if (current !== undefined) {
+    const exact = match(current);
+    if (exact !== null) return exact;
+  }
+  try {
+    for (const name of readdirSync(profilesRoot)) {
+      const hit = match(name);
+      if (hit !== null) return hit;
+    }
+  } catch {
+    return null;
+  }
   return null;
 }
 
-/**
- * 沿目录树向上探测 profile 候选：仅接受「已经跨过至少一个名为
- * node_modules 的路径组件」之后命中的目录（兼容 Windows 分隔符与
- * pnpm 嵌套结构；dev 源码 checkout 不跨边界 → 返回 null → 环境变量引导）。
- */
 function findProfileAncestor(baseDir: string, probe: (dir: string) => string | null): string | null {
   let crossedNodeModules = false;
   let dir = baseDir;
@@ -97,9 +117,6 @@ function findProfileAncestor(baseDir: string, probe: (dir: string) => string | n
   return null;
 }
 
-/**
- * 解析环境变量占位配置
- */
 export function resolveEnv(configValue: string, envKey: string): string {
   if (configValue && configValue !== '__FROM_ENV__' && !configValue.startsWith('process.env')) {
     return configValue;
@@ -107,14 +124,43 @@ export function resolveEnv(configValue: string, envKey: string): string {
   return process.env[envKey] ?? '';
 }
 
-/**
- * 格式化相对时间
- */
+export function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+export function withinPath(file: string, root: string): boolean {
+  const a = resolve(file);
+  const b = resolve(root);
+  const rel = process.platform === 'win32'
+    ? relative(b.toLowerCase(), a.toLowerCase())
+    : relative(b, a);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
 export function formatRelativeTime(ts?: number): string {
   if (!ts) return '—';
-  const diff = Date.now() - ts;
+  const diff = Math.max(0, Date.now() - ts);
   if (diff < 60_000) return `${Math.floor(diff / 1000)}s 前`;
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m 前`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h 前`;
   return `${Math.floor(diff / 86_400_000)}d 前`;
+}
+
+export function formatLocalTime(now = Date.now(), timeZone = 'Asia/Shanghai'): string {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(new Date(now));
+  } catch {
+    return new Date(now).toISOString();
+  }
 }

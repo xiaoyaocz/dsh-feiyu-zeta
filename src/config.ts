@@ -1,170 +1,130 @@
-/**
- * dsh-im-qqbot 插件配置 Schema
- */
 import Schema from '@deepseek-ai/schemastery';
 
 export interface AccessControlConfig {
-  /** C2C 访问模式 */
   c2cMode: 'open' | 'allowlist' | 'disabled';
-  /** C2C 白名单（user openid） */
   c2cAllow: string[];
-  /** 群聊访问模式 */
   groupMode: 'open' | 'allowlist' | 'disabled';
-  /** 群聊白名单（group openid） */
   groupAllow: string[];
 }
 
 export interface MediaConfig {
-  /** 是否启用富媒体理解（图片/视频下载 + 工具分析） */
   enabled: boolean;
-  /** 富媒体下载大小上限（MiB），硬上限 30 */
   maxMB: number;
-  /** 富媒体存活时长（小时，TTL），默认 24，0 = 永不过期 */
   ttlHours: number;
 }
 
 export interface VisionConfig {
-  /** 是否启用视觉理解（qqbot_describe_image 工具） */
   enabled: boolean;
-  /** 视觉模型 provider（dsh 注册的 llm adapter，如 pi-ai） */
   provider: string;
-  /** 视觉模型 id（如 qwen-vl-max） */
   model: string;
-  /** 默认描述 prompt（调用未显式指定时使用） */
   defaultPrompt: string;
-  /** 图片字节上限，默认 10MB */
   maxBytes: number;
-  /** 输出 token 上限 */
   maxTokens: number;
-  /** 视觉调用超时(ms) */
   timeoutMs: number;
 }
 
-/** 附件发送配置（qqbot_send_file 工具与 present 交付物投递共用） */
 export interface SendFileConfig {
-  /** 是否启用路径白名单（默认 true，仅允许 media + cwd + extraRoots；关闭则任意路径） */
   restrictPaths: boolean;
-  /** 额外允许访问的根目录（media 和 agent cwd 始终默认允许） */
   extraRoots: string[];
-  /** 是否把 present 声明的交付文件在轮末发送到当前会话 */
   sendPresentedFiles: boolean;
-  /** 单轮最多投递的交付文件数 */
   maxFiles: number;
 }
 
 export interface ImQQBotConfig {
   zeta?: { dataDir?: string; connectQQ?: boolean };
-  /** QQ Bot AppID */
   appId: string;
-  /** QQ Bot AppSecret */
   appSecret: string;
-  /** dsh LLM 提供商名称 */
   provider?: string;
-  /** 模型名称 */
   model?: string;
-  /** Agent preset id */
   preset?: string;
-  /** Agent 工作目录（缺省回落到进程 cwd） */
   cwd?: string;
-  /** 是否启用群消息 @mention 门控 */
   requireMention: boolean;
-  /** 群聊额外 system prompt */
-  groupPrompt?: string;
-  /** 私聊额外 system prompt */
-  directPrompt?: string;
-  /** 单条消息最大长度（QQ 限制约 5000 字符） */
-  textChunkLimit: number;
-  /** 是否启用流式输出（群聊始终不启用） */
+  multiBubble: boolean;
   streaming: boolean;
-  /** 每会话最大闲置时长(ms)，超时自动回收 */
+  groupPrompt?: string;
+  directPrompt?: string;
+  textChunkLimit: number;
   sessionIdleTimeout: number;
-  /** 并发队列最大长度 */
   maxQueue: number;
-  /** 处理超时(ms)，超时中断当前 LLM 调用 */
   processingTimeoutMs: number;
-  /** 待答问题超时(ms)，超时自动拒绝并提示（ask_user_question） */
   askTimeoutMs: number;
-  /** 群历史缓冲条数 */
   historyLimit: number;
-  /** 访问控制 */
   access: AccessControlConfig;
-  /** 是否展示工具调用成功结果（工具错误始终展示） */
   showToolResults: boolean;
-  /** 调试模式 */
   debug: boolean;
-  /** 富媒体理解（图片/视频） */
   media: MediaConfig;
-  /** 视觉理解（qqbot_describe_image 工具，走 dsh llm + attachments） */
   vision: VisionConfig;
-  /** 附件发送（qqbot_send_file 工具与交付物投递共用） */
   sendFile: SendFileConfig;
 }
 
-/** 访问控制子 Schema（独立导出：config 路由的服务端校验复用） */
 export const AccessControlSchema: Schema<AccessControlConfig> = Schema.object({
-  c2cMode: Schema.union(['open', 'allowlist', 'disabled']).default('open').description('C2C访问模式'),
-  c2cAllow: Schema.array(Schema.string()).default([]).description('C2C白名单'),
+  c2cMode: Schema.union(['open', 'allowlist', 'disabled']).default('open').description('私聊访问模式'),
+  c2cAllow: Schema.array(Schema.string()).default([]).description('私聊白名单'),
   groupMode: Schema.union(['open', 'allowlist', 'disabled']).default('open').description('群聊访问模式'),
   groupAllow: Schema.array(Schema.string()).default([]).description('群聊白名单'),
 });
 
 export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
-  zeta: Schema.object({ dataDir: Schema.string().description('Zeta素材持久目录，留空使用DSH主目录中的zeta'), connectQQ: Schema.boolean().default(true).description('启动QQ网关；隔离验证时可关闭') }).default({ connectQQ: true }),
+  zeta: Schema.object({
+    dataDir: Schema.string().description('陪伴数据目录，留空使用 $DSH_HOME/zeta'),
+    connectQQ: Schema.boolean().default(true).description('启动 QQ 网关；离线测试可关闭'),
+  }).default({ connectQQ: true }),
   appId: Schema.string().default('').description('QQ 机器人 AppID'),
   appSecret: Schema.string().default('').role('secret').description('QQ 机器人 AppSecret'),
-  provider: Schema.string().description('LLM provider name'),
-  model: Schema.string().description('Model name'),
+  provider: Schema.string().description('LLM provider'),
+  model: Schema.string().description('Model id'),
   preset: Schema.string().description('Agent preset id'),
-  cwd: Schema.string().description('Agent working directory'),
-  requireMention: Schema.boolean().default(false).description('群聊是否只处理@bot消息；关闭后由AI判断实际收到的消息是否需要回复'),
-  groupPrompt: Schema.string().description('群聊额外system prompt'),
-  directPrompt: Schema.string().description('私聊额外system prompt'),
+  cwd: Schema.string().description('默认工作目录'),
+  requireMention: Schema.boolean().default(false).description('群聊是否只处理 @bot 消息；关闭后可自然旁听并按需回复'),
+  multiBubble: Schema.boolean().default(true).description('按 ||| 分隔自然连发多条短消息'),
+  streaming: Schema.boolean().default(false).description('私聊是否开启流式输出（开启后不拆多条气泡）'),
+  groupPrompt: Schema.string().description('群聊补充风格说明'),
+  directPrompt: Schema.string().description('私聊补充风格说明'),
   textChunkLimit: Schema.number().default(4500).description('单条消息最大字符数'),
-  streaming: Schema.boolean().default(true).description('是否启用流式输出（群聊始终不启用）'),
-  sessionIdleTimeout: Schema.number().default(30 * 60 * 1000).description('会话闲置超时(ms)'),
+  sessionIdleTimeout: Schema.number().default(30 * 60 * 1000).description('会话闲置回收超时(ms)'),
   maxQueue: Schema.number().default(20).description('并发队列最大长度'),
-  processingTimeoutMs: Schema.number().default(30 * 60 * 1000).description('处理超时(ms)，超时中断当前 LLM 调用'),
-  askTimeoutMs: Schema.number().default(5 * 60 * 1000).description('待答问题超时(ms)，超时自动拒绝并提示'),
-  historyLimit: Schema.number().default(10).description('群历史缓冲条数'),
+  processingTimeoutMs: Schema.number().default(30 * 60 * 1000).description('单批处理超时(ms)'),
+  askTimeoutMs: Schema.number().default(5 * 60 * 1000).description('问答按钮超时(ms)'),
+  historyLimit: Schema.number().default(12).description('群聊本地历史缓冲条数'),
   access: AccessControlSchema.default({
     c2cMode: 'open',
     c2cAllow: [],
     groupMode: 'open',
     groupAllow: [],
   }).description('访问控制'),
-  showToolResults: Schema.boolean().default(false).description('是否展示工具调用成功结果（错误始终展示）'),
-  debug: Schema.boolean().default(false),
+  showToolResults: Schema.boolean().default(false).description('是否向 QQ 直接展示工具原始结果'),
+  debug: Schema.boolean().default(false).description('调试日志'),
   media: Schema.object({
-    enabled: Schema.boolean().default(true).description('是否启用富媒体理解（图片/视频下载 + 工具分析）'),
-    maxMB: Schema.number().min(1).max(30).default(30).description('富媒体下载大小上限(MiB)，最多30'),
-    ttlHours: Schema.number().default(24).description('富媒体存活时长(小时)，0=永不过期'),
+    enabled: Schema.boolean().default(true).description('是否下载并理解 QQ 附件'),
+    maxMB: Schema.number().min(1).max(30).default(30).description('附件大小上限(MiB)'),
+    ttlHours: Schema.number().default(24).description('QQ 附件缓存保留时长(小时)，0=永久'),
   }).default({
     enabled: true,
     maxMB: 30,
     ttlHours: 24,
-  }).description('富媒体理解配置'),
+  }).description('多媒体附件配置'),
   vision: Schema.object({
-    enabled: Schema.boolean().default(false).description('是否启用视觉理解（qqbot_describe_image 工具）'),
-    provider: Schema.string().default('').description('视觉模型 provider（dsh 注册的 llm adapter，如 pi-ai）'),
-    model: Schema.string().default('').description('视觉模型 id（如 qwen-vl-max）'),
-    defaultPrompt: Schema.string().default('Describe this image in detail.').description('默认描述 prompt'),
-    maxBytes: Schema.number().default(10 * 1024 * 1024).description('图片字节上限'),
-    maxTokens: Schema.number().default(1024).description('输出 token 上限'),
-    timeoutMs: Schema.number().default(120000).description('视觉调用超时(ms)'),
+    enabled: Schema.boolean().default(false).description('主模型纯文本时是否启用兜底视觉模型'),
+    provider: Schema.string().default('').description('兜底视觉模型 provider'),
+    model: Schema.string().default('').description('兜底视觉模型 id'),
+    defaultPrompt: Schema.string().default('请用简洁自然的中文描述这张图片里看到了什么，保留关键文字、画面细节和情绪氛围。').description('默认识图提示词'),
+    maxBytes: Schema.number().default(15 * 1024 * 1024).description('识图文件字节上限'),
+    maxTokens: Schema.number().default(1024).description('识图输出 token 上限'),
+    timeoutMs: Schema.number().default(120000).description('识图超时(ms)'),
   }).default({
     enabled: false,
     provider: '',
     model: '',
-    defaultPrompt: 'Describe this image in detail.',
-    maxBytes: 10 * 1024 * 1024,
+    defaultPrompt: '请用简洁自然的中文描述这张图片里看到了什么，保留关键文字、画面细节和情绪氛围。',
+    maxBytes: 15 * 1024 * 1024,
     maxTokens: 1024,
     timeoutMs: 120000,
   }).description('视觉理解配置'),
   sendFile: Schema.object({
-    restrictPaths: Schema.boolean().default(true).description('是否启用路径白名单（默认 true，仅允许 media + cwd + extraRoots）'),
-    extraRoots: Schema.array(Schema.string()).default([]).description('额外允许访问的根目录'),
-    sendPresentedFiles: Schema.boolean().default(true).description('是否将 present 声明的交付文件发送到当前会话'),
-    maxFiles: Schema.number().default(4).description('单轮最多投递的交付文件数'),
+    restrictPaths: Schema.boolean().default(true).description('是否限制发文件根目录'),
+    extraRoots: Schema.array(Schema.string()).default([]).description('额外允许发送文件的根目录'),
+    sendPresentedFiles: Schema.boolean().default(true).description('是否把 present 交付物自动发到 QQ'),
+    maxFiles: Schema.number().default(4).description('单轮最多投递交付文件数'),
   }).default({
     restrictPaths: true,
     extraRoots: [],

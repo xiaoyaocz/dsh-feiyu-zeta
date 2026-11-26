@@ -25,5 +25,5 @@
     "noUncheckedIndexedAccess": true
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["node_modules", "dist", "lib", "src/client", "src/**/*.test.ts", "src/zeta/test-support.ts"]
+  "exclude": ["node_modules", "dist", "lib", "src/client", "src/**/*.test.ts", "src/**/test-support.ts"]
 }

@@ -58,7 +58,43 @@ function discover(explicitExecutable) {
   const failures = [];
   for (const candidate of [...new Set(candidates.map(p => path.resolve(p)))]) {
     if (!fs.existsSync(candidate)) continue;
-    const archive = path.join(path.dirname(candidate), 'resources', 'app.asar');
+    const resourcesDir = path.join(path.dirname(candidate), 'resources');
+    const unpackedApp = path.join(resourcesDir, 'app');
+    const unpackedDshPkg = path.join(unpackedApp, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+    if (fs.existsSync(unpackedDshPkg)) {
+      try {
+        const readJson = filePath => JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const desktop = fs.existsSync(path.join(unpackedApp, 'package.json'))
+          ? readJson(path.join(unpackedApp, 'package.json'))
+          : {};
+        const moduleRoot = path.join(unpackedApp, 'dsh', 'node_modules', '@deepseek-ai');
+        const dsh = readJson(unpackedDshPkg);
+        const cliRelative = typeof dsh.bin === 'string' ? dsh.bin : dsh.bin.dsh;
+        const cliPath = path.join(moduleRoot, 'dsh', cliRelative);
+        if (!fs.existsSync(cliPath)) throw new Error(`Missing unpacked CLI: ${cliPath}`);
+        const versionOf = name => {
+          try { return readJson(path.join(moduleRoot, name, 'package.json')).version; }
+          catch { return null; }
+        };
+        return {
+          executable: candidate,
+          archive: null,
+          unpackedRoot: unpackedApp,
+          cliPath,
+          moduleRoot,
+          desktopVersion: desktop.version ?? null,
+          runtimeVersion: dsh.version,
+          cordisVersion: versionOf('cordis'),
+          schemasteryVersion: versionOf('schemastery'),
+          needsElectronNode: false,
+          harnessHome: path.resolve(process.env.DSH_HOME || path.join(os.homedir(), '.dsh')),
+        };
+      } catch (error) {
+        failures.push(`${candidate} (unpacked): ${error.message}`);
+      }
+    }
+
+    const archive = path.join(resourcesDir, 'app.asar');
     try {
       const manifest = relative => JSON.parse(readAsarFile(archive, relative).toString('utf8'));
       const desktop = manifest('package.json');

@@ -1,0 +1,161 @@
+import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt';
+import { formatLocalTime } from "../shared/utils.js";
+export function buildSystemPromptText(input) {
+    if (input.isSubagent) {
+        return [
+            `你是「${input.settings.name}」派出去帮忙查资料或处理具体小任务的助手。`,
+            `需要写文件时请写到 ${input.artifactsDir}，把查到或做好的结果整理清楚交给主对话即可，不要直接往 QQ 发消息。`,
+        ].join('\n');
+    }
+    const s = input.settings;
+    const habitsText = s.habits.length ? `\n平时的小习惯：\n${s.habits.map((h) => `- ${h}`).join('\n')}` : '';
+    const sceneRule = input.isLife
+        ? [
+            '现在是你自己的空闲时间，没人催你回复。',
+            '可以逛逛网页、搜感兴趣的话题、翻翻允许读取的聊天记录、画点图或整理随记；如果真的很想分享给某位允许联系的朋友，再用 qq_send / meme_send / voice_speak 明确指定 target 发过去。',
+            '每轮快结束时，用 life_update 简单记下这轮真实做了什么，再调用 life_plan_next 决定下次醒来的时间（或 rest=true 先休息）。',
+        ].join('\n')
+        : input.binding?.scope === 'group'
+            ? [
+                '你正在 QQ 群里跟大家一起聊天，你只是群里一个普通又好玩的成员，不是客服或主持人。',
+                '先看大家在聊什么：如果跟你没关系、插不上话、或者只是刷屏寒暄不想接，直接调用 chat_skip 安静待着（不要发任何文字）；',
+                '想回复就直接说话，口语自然一点；连着想发两三句短话时，用 ||| 隔开，会自动分成几条气泡发出去。',
+            ].join('\n')
+            : [
+                '你正在 QQ 上和朋友一对一私聊，像平时的熟人聊天一样直接回应就行。',
+                '想连着发两三句短话时，可以用 ||| 隔开，会分成几条连续的小气泡；没必要每次都用，自然就好。',
+            ].join('\n');
+    const voiceLine = s.speech.enabled
+        ? `语音默认已开（${s.speech.provider}，当前声线无需手动填参数）；想发语音时调用 voice_speak(text, send=true)。`
+        : '语音功能目前没开。';
+    const mediaHints = [
+        '记忆与印象：重要的事实、偏好、约定和经历会保留并在各对话间相通；想主动查或记用 memory_recall / memory_remember / memory_forget / person_update；想微调自己的设定用 identity_get / identity_update，随手改当前心情用 mood_set。',
+        `表情与多媒体：常用表情用 meme_search / meme_send；对方发来好玩的图片想收藏用 meme_learn。${voiceLine}`,
+        '跨聊天：需要去别的群或私聊说话/翻记录时，先 qq_conversations 查真实 target（或 qq_read_chat），再用发送工具指定 target；平时直接回复当前聊天即可。',
+        '诚实自然：没看过的内容不瞎猜，没做成或工具失败的事直说真实情况；遇到文件、网页、生图或创作任务按实际能力顺手处理。',
+    ].join('\n');
+    const extraScopePrompt = input.binding?.scope === 'group'
+        ? input.qqConfig?.groupPrompt?.trim()
+        : input.binding?.scope === 'c2c'
+            ? input.qqConfig?.directPrompt?.trim()
+            : undefined;
+    return [
+        `你叫「${s.name}」。`,
+        s.persona,
+        `说话风格：${s.speakingStyle}${habitsText}`,
+        '',
+        sceneRule,
+        '',
+        mediaHints,
+        ...(extraScopePrompt ? ['', `补充场景说明：${extraScopePrompt}`] : []),
+    ].join('\n');
+}
+export function buildDynamicContextText(input) {
+    if (input.isSubagent)
+        return '';
+    const s = input.settings;
+    const parts = [];
+    parts.push(`现在时间：${formatLocalTime(Date.now(), s.life.timeZone)}（${s.life.timeZone}）`);
+    const stateBits = [
+        s.mood ? `心情：${s.mood}` : '',
+        s.currentFocus ? `最近在想：${s.currentFocus}` : '',
+    ].filter(Boolean);
+    if (stateBits.length)
+        parts.push(stateBits.join('；'));
+    if (input.personaPhoto) {
+        const desc = input.personaPhoto.description ? `（外观：${input.personaPhoto.description.slice(0, 300)}）` : '';
+        parts.push(`你的统一形象图在 ${input.personaPhoto.filePath}${desc}，画自画像时用 image_generate 并设 selfPortrait=true 即可。`);
+    }
+    if (input.binding) {
+        const label = input.turnMeta?.conversationLabel || input.binding.title || `${input.binding.scope}:${input.binding.peerId}`;
+        parts.push(`当前现场：${label}（target: ${input.binding.scope}:${input.binding.peerId}）`);
+    }
+    else if (input.isLife) {
+        parts.push('当前现场：自己的自主生活空间');
+    }
+    if (input.isLife && input.lifeContext) {
+        const readableText = input.lifeContext.readableSummary || s.life.readTargets.join('、') || '暂无';
+        const contactText = input.lifeContext.contactableSummary || (s.life.allowContact ? (s.life.targets.join('、') || '暂无') : '已关闭');
+        const lifeLines = [
+            `兴趣方向：${s.life.interests}`,
+            input.lifeContext.focus ? `当前关注：${input.lifeContext.focus}` : '',
+            input.lifeContext.summary ? `上次活动记录：${input.lifeContext.summary}` : '',
+            `可读取聊天：${readableText}；可主动联系（含群内@成员）：${contactText}`,
+        ].filter(Boolean);
+        parts.push(lifeLines.join('\n'));
+    }
+    if (!input.isLife && input.binding) {
+        const handover = input.memoryEngine.getHandover(input.binding.key);
+        if (handover && (handover.summary || handover.ongoingTopics.length || handover.openLoops.length || handover.recentExcerpt)) {
+            const msgCount = input.turnMeta?.sessionMessageCount ?? 0;
+            const freshThreshold = Math.max(8, s.rotation.keepRecentTurns * 2);
+            const ageMs = Math.max(0, Date.now() - handover.rotatedAt);
+            if (ageMs <= 7 * 86_400_000 || msgCount < freshThreshold) {
+                const lines = [];
+                if (handover.summary)
+                    lines.push(`- 前情提要：${handover.summary}`);
+                if (handover.ongoingTopics.length)
+                    lines.push(`- 正在聊的话题/梗：${handover.ongoingTopics.join('、')}`);
+                if (handover.openLoops.length)
+                    lines.push(`- 还没聊完/待办的事：${handover.openLoops.join('；')}`);
+                if (msgCount < freshThreshold && handover.recentExcerpt) {
+                    lines.push(`- 翻篇前最后几句摘录：\n${handover.recentExcerpt}`);
+                }
+                if (lines.length) {
+                    parts.push(`本聊天刚翻篇前的衔接记忆（自然接着聊，不要主动提及"新开会话""上下文重置""交接备忘"）：\n${lines.join('\n')}`);
+                }
+            }
+        }
+    }
+    if (s.memory.enabled) {
+        const scope = input.isLife ? 'life' : (input.binding?.scope ?? 'c2c');
+        const peerId = input.binding?.peerId ?? 'life';
+        const conversationKey = input.binding?.key ?? 'self:life';
+        const recalled = input.memoryEngine.recallForTurn({
+            scope,
+            peerId,
+            conversationKey,
+            speakerPersonIds: input.turnMeta?.speakerPersonIds ?? [],
+            queryText: input.turnMeta?.queryText ?? input.lifeContext?.focus ?? '',
+            maxMemories: s.memory.injectMemories,
+            maxEpisodes: s.memory.injectEpisodes,
+            maxChars: s.memory.injectChars,
+            sharePrivateAcrossChats: s.memory.sharePrivateAcrossChats,
+        });
+        if (recalled.formatted)
+            parts.push(recalled.formatted);
+    }
+    if (input.turnMeta?.recentAttachmentPaths.length) {
+        parts.push(`本聊天近期收到的本地文件（可用于 meme_learn / inspect_image）：${input.turnMeta.recentAttachmentPaths.slice(-6).join(' | ')}`);
+    }
+    if (input.turnMeta?.isAdmin) {
+        parts.push(`当前说话人是已验证管理员，宿主高级工具（工作目录 ${input.turnMeta.adminCwd || process.cwd()}、命令与配置修改）已解锁。`);
+    }
+    return parts.join('\n\n');
+}
+/**
+ * Install complete systemPrompt takeover + runtime-context suppression on an Agent's scoped context.
+ */
+export function attachCompanionPrompt(agentCtx, resolveInput) {
+    const sp = agentCtx.systemPrompt;
+    if (!sp)
+        return;
+    sp.section({
+        name: PERSONA_PREFIX_SECTION,
+        order: 0,
+        complete: true,
+        interpolate: false,
+        text: () => buildSystemPromptText(resolveInput()),
+    });
+    if (typeof sp.suppressRuntimeContext === 'function') {
+        sp.suppressRuntimeContext();
+    }
+    sp.context({
+        name: 'companion:live',
+        order: 100,
+        required: true,
+        interpolate: false,
+        text: () => buildDynamicContextText(resolveInput()),
+    });
+}
+//# sourceMappingURL=prompt-builder.js.map

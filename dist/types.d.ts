@@ -1,39 +1,90 @@
-/**
- * dsh-im-qqbot 插件内部类型定义
- */
-/** 会话作用域 */
 export type ChatScope = 'c2c' | 'group';
-/** QQ 回复目标 */
 export interface ReplyTarget {
     scope: ChatScope;
     targetId: string;
     msgId?: string;
-    /** 互动事件 id（带 INTERACTION_CREATE 前缀），填 event_id 字段，与 msgId 互斥 */
     eventId?: string;
 }
-/** SDK 原始消息附件（snake_case 字段，来自 QQ 网关 C2C_MESSAGE_CREATE） */
+export interface Logger {
+    info(message: string, ...args: unknown[]): void;
+    warn(message: string, ...args: unknown[]): void;
+    error(message: string, ...args: unknown[]): void;
+    debug(message: string, ...args: unknown[]): void;
+}
 export interface RawAttachment {
     content_type: string;
     filename: string;
     size: number;
     url: string;
-    asr_refer_text?: string;
     width?: number;
     height?: number;
-    [key: string]: unknown;
+    asr_refer_text?: string;
+    voice_wav_url?: string;
 }
-/** 引用消息附件（quoteRef 中间件解析的 camelCase 视图） */
 export interface QuotedAttachment {
-    contentType?: string;
-    url?: string;
+    contentType: string;
     filename?: string;
+    url?: string;
     asrText?: string;
+    voiceWavUrl?: string;
 }
-/** 插件 Logger 接口 */
-export interface Logger {
-    info(msg: string, ...args: unknown[]): void;
-    warn(msg: string, ...args: unknown[]): void;
-    error(msg: string, ...args: unknown[]): void;
-    debug(msg: string, ...args: unknown[]): void;
+export interface ConversationBinding {
+    key: string;
+    appId: string;
+    scope: ChatScope;
+    peerId: string;
+    sessionId: string;
+    title?: string;
+}
+export interface ConversationRecord {
+    key: string;
+    appId: string;
+    scope: ChatScope;
+    peerId: string;
+    target: string;
+    title?: string;
+    alias?: string;
+    sessionId?: string;
+    lastSeenAt: number;
+    active: boolean;
+    activeObservedAt?: number;
+}
+export interface ModuleExecution {
+    agent: unknown;
+    signal: AbortSignal;
+    callId?: string;
+}
+export interface SpeechProviderConfig {
+    model: string;
+    voice: string;
+    speed: number;
+    emotion?: string;
+}
+export interface SpeechSettings {
+    enabled: boolean;
+    provider: 'mimo' | 'minimax';
+    asrEnabled: boolean;
+    mimo: SpeechProviderConfig;
+    minimax: SpeechProviderConfig;
+    maxTextCharacters: number;
+    timeoutMs: number;
+}
+export interface ModuleHost {
+    readonly ctx: import('@deepseek-ai/cordis').Context;
+    readonly dataDir: string;
+    bindingFor(agent: unknown): ConversationBinding | undefined;
+    isLifeAgent(agent: unknown): boolean;
+    isIdentityActor?(agent: unknown): boolean;
+    spaceFor?(agent: unknown): string;
+    directoryFor(agent: unknown, kind: 'speech' | 'memes'): Promise<string>;
+    resolveApiKey(provider: 'mimo' | 'minimax'): Promise<string>;
+    resolveServiceKey?(provider: 'cloudflare' | 'apimart'): Promise<string>;
+    validateSendTarget?(agent: unknown, target: string | undefined, kind: 'text' | 'speech' | 'memes' | 'file'): void;
+    sendFile(agent: unknown, absolutePath: string, target: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>>;
+    sendText?(agent: unknown, text: string, target: string | undefined, signal: AbortSignal, opts?: {
+        mentionOpenId?: string;
+    }): Promise<Record<string, unknown>>;
+    requestKeyFor?(agent: unknown): string | undefined;
+    requireWritable?(): void;
 }
 //# sourceMappingURL=types.d.ts.map

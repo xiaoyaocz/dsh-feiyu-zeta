@@ -1,20 +1,30 @@
-/** Keep old clients working while all new requests use a proxy-safe namespace. */
-export function compatibleRoutePaths(path, currentPrefix, legacyPrefix) {
-    if (path !== currentPrefix && !path.startsWith(`${currentPrefix}/`))
-        throw new Error('兼容路由不属于当前插件前缀');
-    return [...new Set([path, `${legacyPrefix}${path.slice(currentPrefix.length)}`])];
-}
-/** Custom Web routes must explicitly use the Host's admission and owner policy. */
+/** Custom Web routes must explicitly enforce DSH owner authentication. */
 export function ownerRoutes(ctx, server) {
-    return { register: route => server.register({ ...route, handler: async (req, res) => {
+    return {
+        register: (route) => server.register({
+            ...route,
+            handler: async (req, res) => {
                 const admission = ctx.connection.admit(req);
-                const status = 'rejection' in admission ? admission.rejection : admission.peer.principal.kind === 'owner' ? undefined : 403;
+                const status = 'rejection' in admission
+                    ? admission.rejection
+                    : admission.peer.principal.kind === 'owner'
+                        ? undefined
+                        : 403;
                 if (status) {
-                    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-                    res.end(JSON.stringify({ error: status === 401 ? '请从已登录的DSH界面操作' : '当前身份无权管理dsh-feiyu-zeta' }));
+                    res.writeHead(status, {
+                        'content-type': 'application/json; charset=utf-8',
+                        'cache-control': 'no-store',
+                    });
+                    res.end(JSON.stringify({
+                        error: status === 401
+                            ? '请从已登录的 DSH 界面操作'
+                            : '当前身份无权管理 dsh-feiyu-zeta',
+                    }));
                     return;
                 }
                 await route.handler(req, res);
-            } }) };
+            },
+        }),
+    };
 }
 //# sourceMappingURL=host-routes.js.map

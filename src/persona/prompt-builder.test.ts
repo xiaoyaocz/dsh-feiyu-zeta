@@ -1,0 +1,119 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { defaultSettings } from '../core/state.ts';
+import { MemoryEngine } from '../memory/engine.ts';
+import { attachCompanionPrompt, buildDynamicContextText, buildSystemPromptText, type PromptContextInput } from './prompt-builder.ts';
+
+const tempDirs: string[] = [];
+
+function createTempMemory(): MemoryEngine {
+  const dir = mkdtempSync(join(tmpdir(), 'feiyu-prompt-test-'));
+  tempDirs.push(dir);
+  return new MemoryEngine(join(dir, 'companion.db'));
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('persona/prompt-builder', () => {
+  it('builds a natural, AI-boilerplate-free system prompt for group and private QQ chats', () => {
+    const memory = createTempMemory();
+    const settings = defaultSettings();
+
+    const groupPrompt = buildSystemPromptText({
+      settings,
+      binding: { key: 'qq:app:group:g1', appId: 'app', scope: 'group', peerId: 'g1', sessionId: 's1' },
+      isLife: false,
+      isSubagent: false,
+      artifactsDir: '/tmp/artifacts',
+      memoryEngine: memory,
+    });
+
+    expect(groupPrompt).toContain(settings.name);
+    expect(groupPrompt).toContain('chat_skip');
+    expect(groupPrompt).toContain('|||');
+    expect(groupPrompt).not.toMatch(/DeepSeek Harness|software engineering|bash|tool call conventions/i);
+
+    const directPrompt = buildSystemPromptText({
+      settings,
+      binding: { key: 'qq:app:c2c:u1', appId: 'app', scope: 'c2c', peerId: 'u1', sessionId: 's2' },
+      isLife: false,
+      isSubagent: false,
+      artifactsDir: '/tmp/artifacts',
+      memoryEngine: memory,
+    });
+    expect(directPrompt).toContain('一对一私聊');
+    expect(directPrompt).not.toContain('chat_skip');
+
+    memory.close();
+  });
+
+  it('registers complete systemPrompt section takeover, suppresses runtime context, and marks live context required', () => {
+    const memory = createTempMemory();
+    const person = memory.observePerson({ appId: 'app', scope: 'c2c', openId: 'u1', rawName: '阿哲' });
+    memory.addMemory({
+      kind: 'preference',
+      content: '阿哲平时最喜欢喝冰美式和乌龙茶',
+      subjectPersonId: person.id,
+      audience: 'shared',
+      importance: 5,
+    });
+
+    const recordedSections: Array<Record<string, unknown>> = [];
+    const recordedContexts: Array<Record<string, unknown>> = [];
+    let suppressed = false;
+
+    const fakeCtx = {
+      systemPrompt: {
+        section(def: Record<string, unknown>) {
+          recordedSections.push(def);
+          return () => {};
+        },
+        context(def: Record<string, unknown>) {
+          recordedContexts.push(def);
+          return () => {};
+        },
+        suppressRuntimeContext() {
+          suppressed = true;
+          return () => {};
+        },
+      },
+    };
+
+    const input: PromptContextInput = {
+      settings: defaultSettings(),
+      binding: { key: 'qq:app:c2c:u1', appId: 'app', scope: 'c2c', peerId: 'u1', sessionId: 's1', title: '私聊·阿哲' },
+      isLife: false,
+      isSubagent: false,
+      artifactsDir: '/tmp/artifacts',
+      memoryEngine: memory,
+      turnMeta: {
+        conversationLabel: '私聊·阿哲',
+        speakerPersonIds: [person.id],
+        queryText: '晚上想喝乌龙茶',
+        isAdmin: false,
+        recentAttachmentPaths: ['/tmp/photo.png'],
+      },
+    };
+
+    attachCompanionPrompt(fakeCtx as never, () => input);
+
+    expect(suppressed).toBe(true);
+    expect(recordedSections[0]?.name).toBe('deployment:persona-prefix');
+    expect(recordedSections[0]?.complete).toBe(true);
+    expect(recordedContexts[0]?.name).toBe('companion:live');
+    expect(recordedContexts[0]?.required).toBe(true);
+
+    const dynamic = buildDynamicContextText(input);
+    expect(dynamic).toContain('冰美式和乌龙茶');
+    expect(dynamic).toContain('/tmp/photo.png');
+
+    memory.close();
+  });
+});

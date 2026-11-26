@@ -150,9 +150,20 @@ try {
         # the existing profile store; an unrelated pnpm on PATH may not.
         $env:ZETA_DSH_CLI_PATH = [string]$runtime.cliPath
         $desktopResources = Join-Path (Split-Path -Parent ([string]$runtime.executable)) 'resources'
-        $env:ZETA_DSH_PNPM_ENTRY = Join-Path $desktopResources 'runtime\primary-runtime\dependencies\pnpm\bin\pnpm.mjs'
-        $env:ZETA_DSH_RUNTIME_BIN = Join-Path $desktopResources 'runtime\bin'
-        if (-not (Test-Path -LiteralPath $env:ZETA_DSH_PNPM_ENTRY -PathType Leaf)) { throw 'Desktop bundled pnpm was not found; refusing to substitute a different package-manager version.' }
+        $pnpmCandidates = @(
+            (Join-Path $desktopResources 'runtime\primary-runtime\dependencies\pnpm\bin\pnpm.mjs'),
+            (Join-Path $harnessRoot 'dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs')
+        )
+        $pnpmEntry = $pnpmCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if (-not $pnpmEntry) { throw 'Desktop bundled pnpm was not found; refusing to substitute a different package-manager version.' }
+        $env:ZETA_DSH_PNPM_ENTRY = $pnpmEntry
+        $binCandidates = @(
+            (Join-Path $desktopResources 'runtime\bin'),
+            (Split-Path -Parent $pnpmEntry),
+            (Join-Path $harnessRoot 'dsh-runtimes\dsh-primary-runtime\dependencies\node')
+        )
+        $runtimeBin = ($binCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1)
+        $env:ZETA_DSH_RUNTIME_BIN = $(if ($runtimeBin) { $runtimeBin } else { Split-Path -Parent $pnpmEntry })
         $desktopEntry = 'process.argv.splice(1,0,process.env.ZETA_DSH_CLI_PATH); import(require("node:url").pathToFileURL(process.env.ZETA_DSH_CLI_PATH).href).then(m=>m.runCli({manageDesktopProfile:true,packageManager:{command:process.execPath,args:["--expose-internals",process.env.ZETA_DSH_PNPM_ENTRY],env:{ELECTRON_RUN_AS_NODE:"1",DSH_DESKTOP_NODE_EXECUTABLE:process.execPath,PATH:process.env.ZETA_DSH_RUNTIME_BIN+require("node:path").delimiter+process.env.PATH}}})).catch(e=>{console.error(e.message);process.exitCode=1})'
         $cliArgs = @('-e', $desktopEntry, '--', 'plugin', '--profile', $Profile, 'add', $installTarget)
     }

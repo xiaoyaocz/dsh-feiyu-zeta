@@ -1,0 +1,169 @@
+import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { asSaveableImageType, sniffImageMediaType } from "./downloader.js";
+export async function modelSupportsImage(ctx, provider, model, signal) {
+    if (!provider || !model)
+        return false;
+    const llm = ctx.get('llm');
+    if (!llm?.resolveModelInfo)
+        return false;
+    try {
+        const info = await llm.resolveModelInfo(provider, model, signal);
+        const modalities = info?.inputModalities;
+        if (!Array.isArray(modalities))
+            return false;
+        return modalities.includes('image');
+    }
+    catch {
+        return false;
+    }
+}
+export async function loadImageAttachmentBlock(ctx, imagePath, filename) {
+    const attachments = (() => {
+        try {
+            const viaGet = ctx.get?.('attachments');
+            if (viaGet)
+                return viaGet;
+            return ctx.attachments;
+        }
+        catch {
+            return undefined;
+        }
+    })();
+    if (!attachments?.saveImage) {
+        return { reason: '当前宿主未启用附件图片存储服务' };
+    }
+    const bytes = new Uint8Array(await readFile(imagePath));
+    const ext = extname(imagePath).toLowerCase();
+    const inferred = sniffImageMediaType(bytes)
+        ?? (ext === '.png' ? 'image/png'
+            : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+                : ext === '.gif' ? 'image/gif'
+                    : ext === '.webp' ? 'image/webp'
+                        : undefined);
+    const mediaType = asSaveableImageType(inferred);
+    if (!mediaType) {
+        return { reason: `图片格式 (${inferred || ext || '未知'}) 不支持原生视觉块` };
+    }
+    const ref = await attachments.saveImage({
+        data: bytes,
+        mediaType,
+        name: filename || imagePath.split(/[\\/]/).pop(),
+    });
+    return {
+        block: {
+            type: 'image',
+            attachment: ref,
+        },
+    };
+}
+export async function describeImageWithVision(options) {
+    if (!options.visionConfig.enabled) {
+        return { ok: false, error: '识图功能未开启' };
+    }
+    let provider = options.visionConfig.provider.trim();
+    let model = options.visionConfig.model.trim();
+    if ((!provider || !model) && options.resolveVisionRoute) {
+        const autoRoute = await options.resolveVisionRoute({ provider, model }).catch(() => undefined);
+        if (autoRoute) {
+            provider = autoRoute.provider;
+            model = autoRoute.model;
+        }
+    }
+    if (!provider || !model) {
+        return { ok: false, error: '未配置识图辅助模型且当前无可用的多模态模型' };
+    }
+    const llm = options.ctx.get('llm');
+    if (!llm?.stream) {
+        return { ok: false, error: '当前宿主未提供 LLM 服务' };
+    }
+    let bytes;
+    try {
+        bytes = new Uint8Array(await readFile(options.imagePath));
+    }
+    catch (error) {
+        return { ok: false, error: `读取图片失败: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    if (bytes.byteLength > options.visionConfig.maxBytes) {
+        return { ok: false, error: `图片大小超过识图上限 (${options.visionConfig.maxBytes} 字节)` };
+    }
+    const loaded = await loadImageAttachmentBlock(options.ctx, options.imagePath);
+    if (!loaded.block) {
+        return { ok: false, error: loaded.reason || '图片编码不受视觉模型支持' };
+    }
+    const timeoutSignal = AbortSignal.timeout(Math.max(3000, options.visionConfig.timeoutMs));
+    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+    try {
+        const userMessage = createUserMessage({
+            content: [
+                loaded.block,
+                {
+                    type: 'text',
+                    text: options.prompt?.trim() || options.visionConfig.defaultPrompt,
+                },
+            ],
+            source: { kind: 'companion-vision' },
+        });
+        const assembler = new BlockAssembler();
+        for await (const chunk of llm.stream({
+            provider,
+            model,
+            system: '请客观、准确、细节丰富地描述图片中的所有文字、人物表情、动作、构图与细节，直接给出描述结果。',
+            messages: [userMessage],
+            maxTokens: Math.max(200, options.visionConfig.maxTokens),
+            signal,
+        })) {
+            assembler.push(chunk);
+        }
+        if (assembler.finish.kind === 'error' || assembler.finish.kind === 'aborted') {
+            return { ok: false, error: assembler.finish.failure.message };
+        }
+        const description = assembler.blocks()
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text)
+            .join('\n')
+            .trim();
+        if (!description) {
+            return { ok: false, error: '识图模型返回了空描述' };
+        }
+        return { ok: true, description };
+    }
+    catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        options.logger?.warn(`[qq/vision] 识图失败: ${message}`);
+        return { ok: false, error: message };
+    }
+}
+export function registerVisionTool(runtime, getVisionConfig, resolveVisionRoute) {
+    const tools = runtime.ctx.get('tools');
+    if (!tools)
+        return;
+    tools.register({
+        name: 'inspect_image',
+        description: '当消息里的图片需要更细致地阅读细节、或当前对话模型不支持直接看图时，用辅助视觉模型查看本地图片内容。',
+        parameters: {
+            type: 'object',
+            properties: {
+                path: { type: 'string', description: '本地图片绝对路径' },
+                prompt: { type: 'string', description: '可选：希望重点看什么问题' },
+            },
+            required: ['path'],
+        },
+        output: {
+            schema: { type: 'object' },
+            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+        },
+        execute: async (args, exec) => {
+            return describeImageWithVision({
+                ctx: runtime.ctx,
+                visionConfig: getVisionConfig(),
+                imagePath: args.path,
+                prompt: args.prompt,
+                resolveVisionRoute,
+                signal: exec.signal,
+            });
+        },
+    });
+}
+//# sourceMappingURL=vision.js.map

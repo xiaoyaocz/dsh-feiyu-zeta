@@ -1,13 +1,9 @@
-import { chunkMarkdownText } from "../transport/chunker.js";
-/**
- * 分块发送 markdown（长内容自动切分）
- */
-export async function sendMarkdownChunked(cmdCtx, content, chunkLimit) {
-    const bot = cmdCtx.bot;
-    const replyTarget = cmdCtx.replyTarget;
-    const chunks = chunkMarkdownText(content, chunkLimit);
-    for (const chunk of chunks) {
-        await bot.sendMarkdown(replyTarget, chunk);
+export async function safeReply(reply, text, logger, tag) {
+    try {
+        await reply(text);
+    }
+    catch (err) {
+        logger.error(`${tag}: ${err instanceof Error ? err.message : String(err)}`);
     }
 }
 //# sourceMappingURL=send-helper.js.map

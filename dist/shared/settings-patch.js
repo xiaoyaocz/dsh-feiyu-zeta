@@ -1,13 +1,18 @@
-/** Deep partial settings merge. Arrays replace; neither input is mutated. */
-export function mergeSettingsPatch(current, patch, depth = 0) {
-    if (depth > 12)
-        throw new Error('设置修改层级过深');
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch))
+const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
+export const SENSITIVE_SETTINGS_NOTICE = '修改运行配置将直接生效并持久化';
+export function mergeSettingsPatch(base, patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !base || typeof base !== 'object' || Array.isArray(base)) {
         return patch;
-    const entries = Object.entries(patch);
-    if (entries.some(([key]) => ['__proto__', 'prototype', 'constructor'].includes(key)))
-        throw new Error('设置字段无效');
-    const base = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
-    return Object.fromEntries([...Object.entries(base).filter(([key]) => !Object.hasOwn(patch, key)), ...entries.map(([key, value]) => [key, mergeSettingsPatch(base[key], value, depth + 1)])]);
+    }
+    const result = { ...base };
+    for (const [key, value] of Object.entries(patch)) {
+        if (FORBIDDEN.has(key) || value === undefined)
+            continue;
+        result[key] = mergeSettingsPatch(result[key], value);
+    }
+    return result;
+}
+export function applySettingsPatch(base, patch) {
+    return mergeSettingsPatch(base, patch);
 }
 //# sourceMappingURL=settings-patch.js.map

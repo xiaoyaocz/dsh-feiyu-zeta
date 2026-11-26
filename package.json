@@ -1,8 +1,8 @@
 {
   "name": "dsh-feiyu-zeta",
-  "version": "0.4.8",
+  "version": "1.0.0",
   "icon": "./assets/icons/qq_logo.svg",
-  "description": "dsh-feiyu-zeta：个人测试自用的 DeepSeek Harness QQ 陪伴插件，集成人设与习惯演变、记忆、共享表情、语音、自主活动和云端创作工具。",
+  "description": "大肥鱼 1.0（dsh-feiyu-zeta）：拥有统一记忆、人物关系、原生多模态感知、纯净人格与自主生活的 DeepSeek Harness QQ 陪伴插件。",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -17,8 +17,8 @@
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json",
     "./schedule-bridge": {
-      "types": "./dist/zeta/schedule-bridge.d.ts",
-      "import": "./dist/zeta/schedule-bridge.js"
+      "types": "./dist/schedule-bridge.d.ts",
+      "import": "./dist/schedule-bridge.js"
     }
   },
   "scripts": {
@@ -47,7 +47,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=24.9.0",
-    "dsh": "0.2.1-rc.3"
+    "dsh": ">=0.2.1-rc.3 <0.3.0"
   },
   "dsh": {
     "bundle": {
@@ -68,27 +68,27 @@
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/cordis-plugin-loader": "1.0.6",
-    "@deepseek-ai/cosmokit": "1.8.6",
-    "@deepseek-ai/dsh-agent": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-agent-preset-registry": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-api-session-controller": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-attachment": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-client-connection": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-config-editor": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-credentials": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-schedule": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-session": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-session-persistence": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-settings": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-storage-domain": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-user-approval": "0.2.1-rc.3",
-    "@deepseek-ai/schemastery": "3.18.5",
-    "@tencent-connect/qqbot-connector": "1.2.0"
+    "@deepseek-ai/cordis": "^4.0.5",
+    "@deepseek-ai/cordis-plugin-loader": "^1.0.6",
+    "@deepseek-ai/cosmokit": "^1.8.6",
+    "@deepseek-ai/dsh-agent": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-agent-preset-registry": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-api-session-controller": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-attachment": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-client-connection": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-config-editor": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-schedule": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-session": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-session-persistence": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-settings": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-user-approval": ">=0.2.1-rc.3 <0.3.0",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "@tencent-connect/qqbot-connector": "^1.2.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {

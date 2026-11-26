@@ -1,0 +1,572 @@
+import { join } from 'node:path';
+import type { Context } from '@deepseek-ai/cordis';
+import {
+  accessPolicy,
+  contentSanitizer,
+  errorHandler,
+  mentionGate,
+  messageFilter,
+  QQBot,
+  typingIndicator,
+  type MiddlewareContext,
+  type QQBotInboundMessage,
+} from '@tencent-connect/qqbot-nodejs';
+import type { ImQQBotConfig } from '../config.ts';
+import type { CompanionRuntime } from '../core/runtime.ts';
+import { SessionManager } from '../core/session-manager.ts';
+import { SessionRotator } from '../core/session-rotator.ts';
+import type { QQConnectionStatus } from '../shared/bind-protocol.ts';
+import { buildUserAgent } from '../shared/utils.ts';
+import type { ChatScope, Logger, QuotedAttachment, RawAttachment, ReplyTarget } from '../types.ts';
+import { InboundBatcher, type QueuedInboundMessage } from './batcher.ts';
+import { handleSlashCommand } from './commands.ts';
+import { registerConversationTools } from './conversations.ts';
+import { registerForwardTool } from './forwarded.ts';
+import { GroupHistoryStore } from './history-store.ts';
+import { processInboundBatch } from './inbound.ts';
+import { ApprovalChannel, QuestionChannel } from './interactions.ts';
+import { registerSendFileTool, sendMediaFile, startMediaCleanup } from './media-send.ts';
+import { OutboundCoordinator, registerChatSkipTool } from './outbound.ts';
+import { ReplyLimiter, TargetCache } from './reply-control.ts';
+import { registerVisionTool } from './vision.ts';
+
+const INTENTS_GROUP_C2C_INTERACTION = (1 << 25) | (1 << 26);
+const INTENTS_GROUP_C2C_ONLY = 1 << 25;
+
+export interface GatewayHandle {
+  readonly bot: QQBot | undefined;
+  manager: SessionManager;
+  rotator: SessionRotator;
+  getConnectionStatus(): QQConnectionStatus;
+  reconnect(appId?: string, appSecret?: string): Promise<QQConnectionStatus>;
+  disconnect(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+function mapRawAttachments(raw: QQBotInboundMessage['attachments']): RawAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((a) => ({
+    content_type: a.content_type || 'application/octet-stream',
+    filename: a.filename || 'attachment',
+    size: a.size ?? 0,
+    url: a.url || '',
+    width: a.width,
+    height: a.height,
+    asr_refer_text: a.asr_refer_text,
+    voice_wav_url: a.voice_wav_url,
+  }));
+}
+
+function extractQuotedInfo(msg: QQBotInboundMessage): { quotedText?: string; quotedAttachments?: QuotedAttachment[] } {
+  const firstEl = Array.isArray(msg.msgElements) ? msg.msgElements[0] : undefined;
+  if (!firstEl) return {};
+  const quotedText = firstEl.content?.trim() || undefined;
+  const quotedAttachments: QuotedAttachment[] | undefined = Array.isArray(firstEl.attachments)
+    ? firstEl.attachments.map((a) => ({
+        contentType: a.content_type || 'application/octet-stream',
+        filename: a.filename,
+        url: a.url,
+        asrText: a.asr_refer_text,
+        voiceWavUrl: a.voice_wav_url,
+      }))
+    : undefined;
+  return { quotedText, quotedAttachments };
+}
+
+export async function bootstrapGateway(options: {
+  ctx: Context;
+  config: ImQQBotConfig;
+  runtime: CompanionRuntime;
+  logger: Logger;
+}): Promise<GatewayHandle> {
+  const { ctx, config, runtime, logger } = options;
+  const mediaRoot = join(runtime.dataDir, 'qq-media');
+  const limiter = new ReplyLimiter();
+  const targetCache = new TargetCache();
+  const history = new GroupHistoryStore(config.historyLimit);
+
+  let activeBot: QQBot | undefined;
+  let connectionEpoch = 0;
+  let disposed = false;
+
+  const connectionState: QQConnectionStatus = {
+    status: config.appId.trim() && config.appSecret.trim() ? 'connecting' : 'unbound',
+    appId: config.appId.trim() || undefined,
+    inboundCount: 0,
+  };
+
+  const requireBot = (): QQBot => {
+    if (!activeBot) throw new Error('QQ 机器人尚未连接或未配置凭据');
+    return activeBot;
+  };
+
+  const sendTextWithReceipt = async (target: ReplyTarget, text: string) => {
+    const bot = requireBot();
+    const resolved = targetCache.resolve(target, limiter);
+    if (resolved.msgId) limiter.consume(resolved.msgId);
+    return bot.sendText({ scope: resolved.scope, targetId: resolved.targetId, msgId: resolved.msgId }, text);
+  };
+
+  const sendReplyText = async (target: ReplyTarget, text: string): Promise<void> => {
+    await sendTextWithReceipt(target, text);
+  };
+
+  const questionChannel = new QuestionChannel(
+    async (target, text, keyboard) => {
+      const bot = requireBot();
+      const resolved = targetCache.resolve(target, limiter);
+      if (resolved.msgId) limiter.consume(resolved.msgId);
+      try {
+        await bot.sendTextWithKeyboard(resolved, text, keyboard);
+      } catch {
+        try {
+          await bot.sendMarkdown(resolved, text, { keyboard });
+        } catch {
+          await bot.sendText({ scope: resolved.scope, targetId: resolved.targetId, msgId: resolved.msgId }, text);
+        }
+      }
+    },
+    config.askTimeoutMs,
+    logger,
+  );
+
+  const approvalChannel = new ApprovalChannel(
+    async (target, text, keyboard) => {
+      const bot = requireBot();
+      const resolved = targetCache.resolve(target, limiter);
+      if (resolved.msgId) limiter.consume(resolved.msgId);
+      try {
+        await bot.sendTextWithKeyboard(resolved, text, keyboard);
+      } catch {
+        try {
+          await bot.sendMarkdown(resolved, text, { keyboard });
+        } catch {
+          await bot.sendText({ scope: resolved.scope, targetId: resolved.targetId, msgId: resolved.msgId }, text);
+        }
+      }
+    },
+    config.askTimeoutMs,
+    (senderId) => !!senderId && runtime.isAdministrator(senderId),
+    logger,
+  );
+
+  const agentsRegistry = ctx.get('agents') as unknown as ConstructorParameters<typeof SessionManager>[1];
+  const manager = new SessionManager(ctx, agentsRegistry, config, logger, runtime.dataDir);
+  manager.questionChannel = questionChannel;
+  manager.approvalChannel = approvalChannel;
+
+  const rotator = new SessionRotator({
+    runtime,
+    manager,
+    distiller: runtime.distiller,
+    logger,
+    sendNotice: async (scope, peerId, text) => {
+      if (!activeBot) return;
+      await sendReplyText({ scope, targetId: peerId }, text);
+    },
+  });
+
+  const outbound = new OutboundCoordinator({
+    ctx,
+    getBot: () => activeBot,
+    config,
+    runtime,
+    manager,
+    limiter,
+    targetCache,
+    logger,
+    onBotReply: (scope, peerId, text) => {
+      if (scope === 'group') {
+        history.push(peerId, {
+          msgId: `bot-${Date.now()}`,
+          senderId: config.appId,
+          senderName: runtime.state.identity.name,
+          content: text.slice(0, 300),
+          timestamp: Date.now(),
+          mentionedBot: false,
+          isBot: true,
+        });
+      }
+    },
+  });
+
+  const batcher = new InboundBatcher({
+    debounceMs: 450,
+    maxQueue: config.maxQueue,
+    logger,
+    onBatch: async (batch) => {
+      await processInboundBatch(batch, {
+        ctx,
+        config,
+        runtime,
+        manager,
+        rotator,
+        outbound,
+        history,
+        sendQuickReply: sendReplyText,
+        logger,
+      });
+    },
+  });
+
+  // Register QQ-specific companion tools
+  registerChatSkipTool(runtime);
+  registerSendFileTool(runtime);
+  registerVisionTool(
+    runtime,
+    () => config.vision,
+    (explicit) => manager.modelResolver.resolveVisionRoute(explicit),
+  );
+  registerConversationTools(runtime, () => manager);
+  registerForwardTool({
+    ctx,
+    resolveApiGateway: () => activeBot?.api,
+    logger,
+  });
+
+  runtime.attachGateway(
+    {
+      manager,
+      sender: {
+        sendMarkdown: (target, content) => sendTextWithReceipt(target, content),
+      },
+      mediaSender: {
+        sendImage: (target, src) => requireBot().sendImage(target, src),
+        sendVideo: (target, src) => requireBot().sendVideo(target, src),
+        sendVoice: (target, src) => requireBot().sendVoice(target, src),
+        sendFile: (target, src, opts) => requireBot().sendFile(target, src, opts),
+      },
+      sendMediaFile: (target, filePath) => {
+        const bot = requireBot();
+        return sendMediaFile({
+          mediaSender: {
+            sendImage: (t, src) => bot.sendImage(t, src),
+            sendVideo: (t, src) => bot.sendVideo(t, src),
+            sendVoice: (t, src) => bot.sendVoice(t, src),
+            sendFile: (t, src, opts) => bot.sendFile(t, src, opts),
+          },
+          target,
+          filePath,
+          mediaConfig: config.media,
+          logger,
+        });
+      },
+      mediaRoot,
+    },
+    config.appId,
+  );
+
+  outbound.start();
+
+  const wireBot = (bot: QQBot, epoch: number, customIntents?: number) => {
+    bot.use(errorHandler());
+    bot.use(messageFilter({ skipSelfEcho: false }));
+    bot.use((mwCtx, next) =>
+      accessPolicy({
+        c2c: { mode: config.access.c2cMode, allow: config.access.c2cAllow },
+        group: { mode: config.access.groupMode, allow: config.access.groupAllow },
+        onBlock: (blockedCtx, reason) => {
+          logger.warn(
+            `[qq/gateway] 拦截 ${blockedCtx.message.kind} 消息 (sender=${blockedCtx.message.senderId}): ${reason}`,
+          );
+        },
+      })(mwCtx, next),
+    );
+    bot.use(
+      mentionGate({
+        resolveConfig: () => ({ requireMentionInGroup: config.requireMention }),
+        ignoreOtherMentions: false,
+      }),
+    );
+    bot.use(contentSanitizer({ parseFaceTags: true }));
+    bot.use(typingIndicator());
+
+    bot.on('message', async (mwCtx: MiddlewareContext, msg: QQBotInboundMessage) => {
+      if (epoch !== connectionEpoch || disposed) return;
+      if (msg.kind !== 'c2c' && msg.kind !== 'group') return;
+      connectionState.inboundCount += 1;
+
+      const scope: ChatScope = msg.kind;
+      const peerId = scope === 'group' ? (msg.groupOpenid || msg.replyTarget.targetId) : (msg.senderId || msg.replyTarget.targetId);
+      if (!peerId) return;
+
+      const replyTarget: ReplyTarget = {
+        scope,
+        targetId: peerId,
+        msgId: msg.messageId,
+      };
+      limiter.recordAvailable(msg.messageId);
+      targetCache.cacheMsgId(scope, peerId, msg.messageId);
+
+      if (scope === 'group' && config.appId && msg.senderId) {
+        try {
+          runtime.memory.observeGroupMember({
+            appId: config.appId,
+            groupOpenId: peerId,
+            memberOpenId: msg.senderId,
+            displayName: msg.senderName || msg.senderId.slice(0, 6),
+            seenAt: Date.now(),
+          });
+        } catch {
+          // Ignore non-fatal member discovery error
+        }
+      }
+
+      const mentionState = mwCtx.state.mention as { wasMentioned?: boolean; mentioned?: boolean } | undefined;
+      const mentionedBot = scope === 'group'
+        ? (mentionState?.wasMentioned ?? mentionState?.mentioned ?? (Array.isArray(msg.mentions) && msg.mentions.length > 0))
+        : true;
+
+      const text = (msg.content || '').trim();
+      if (text.startsWith('/')) {
+        const handled = await handleSlashCommand(
+          { scope, peerId, senderId: msg.senderId, text, replyTarget },
+          { runtime, manager, rotator, sendReply: sendReplyText, logger },
+        );
+        if (handled) return;
+      }
+
+      if (scope === 'group') {
+        history.push(peerId, {
+          msgId: msg.messageId,
+          senderId: msg.senderId,
+          senderName: msg.senderName || msg.senderId.slice(0, 6),
+          content: text || (msg.attachments?.length ? '[附件]' : ''),
+          timestamp: Date.now(),
+          mentionedBot,
+        });
+      }
+
+      const quoted = extractQuotedInfo(msg);
+      const queued: QueuedInboundMessage = {
+        scope,
+        peerId,
+        senderId: msg.senderId,
+        senderName: msg.senderName || msg.senderId,
+        msgId: msg.messageId,
+        text,
+        mentionedBot,
+        attachments: mapRawAttachments(msg.attachments),
+        quotedText: quoted.quotedText,
+        quotedAttachments: quoted.quotedAttachments,
+        rawPayload: msg.raw,
+        replyTarget,
+        receivedAt: Date.now(),
+      };
+
+      const res = batcher.enqueue(queued);
+      if (!res.accepted && res.reason) {
+        await sendReplyText(replyTarget, res.reason).catch(() => {});
+      }
+    });
+
+    bot.on('interaction', async (_iCtx, event) => {
+      if (epoch !== connectionEpoch || disposed) return;
+      const rawEvent = event as unknown as {
+        id?: string;
+        chat_type?: number;
+        group_openid?: string;
+        user_openid?: string;
+        data?: { resolved?: { button_data?: string } };
+      };
+      const operator = rawEvent.user_openid;
+      const handled = questionChannel.handleInteraction(event) || approvalChannel.handleInteraction(event, operator);
+      if (handled && rawEvent.id) {
+        await bot.acknowledgeInteraction(rawEvent.id, 0).catch(() => {});
+      }
+    });
+
+    bot.on('rawEvent', async (rawCtx) => {
+      if (epoch !== connectionEpoch || disposed) return;
+      const data = rawCtx.data as { group_openid?: string; openid?: string; id?: string } | undefined;
+      if (!data) return;
+      if (rawCtx.eventType === 'GROUP_ADD_ROBOT' && data.group_openid) {
+        targetCache.cacheEventId('group', data.group_openid, data.id);
+        await runtime.state.observeConversation({
+          appId: config.appId,
+          scope: 'group',
+          peerId: data.group_openid,
+          title: `群聊 · ${data.group_openid.slice(0, 8)}`,
+          active: true,
+          seenAt: Date.now(),
+        }).catch(() => {});
+      } else if (rawCtx.eventType === 'GROUP_DEL_ROBOT' && data.group_openid) {
+        await runtime.state.observeConversation({
+          appId: config.appId,
+          scope: 'group',
+          peerId: data.group_openid,
+          active: false,
+          seenAt: Date.now(),
+        }).catch(() => {});
+      } else if (rawCtx.eventType === 'FRIEND_ADD' && data.openid) {
+        targetCache.cacheEventId('c2c', data.openid, data.id);
+        await runtime.state.observeConversation({
+          appId: config.appId,
+          scope: 'c2c',
+          peerId: data.openid,
+          active: true,
+          seenAt: Date.now(),
+        }).catch(() => {});
+      } else if (rawCtx.eventType === 'FRIEND_DEL' && data.openid) {
+        await runtime.state.observeConversation({
+          appId: config.appId,
+          scope: 'c2c',
+          peerId: data.openid,
+          active: false,
+          seenAt: Date.now(),
+        }).catch(() => {});
+      }
+    });
+
+    bot.on('ready', () => {
+      if (epoch !== connectionEpoch || disposed) return;
+      connectionState.status = 'connected';
+      connectionState.appId = bot.appId;
+      connectionState.connectedAt = Date.now();
+      connectionState.lastError = undefined;
+      connectionState.lastCloseCode = undefined;
+      logger.info(`[qq/gateway] QQ 机器人已连接 (appId=${bot.appId})`);
+    });
+
+    bot.on('resumed', () => {
+      if (epoch !== connectionEpoch || disposed) return;
+      connectionState.status = 'connected';
+      connectionState.appId = bot.appId;
+      connectionState.connectedAt = Date.now();
+      connectionState.lastError = undefined;
+      connectionState.lastCloseCode = undefined;
+      logger.info(`[qq/gateway] QQ 网关会话已恢复 (appId=${bot.appId})`);
+    });
+
+    bot.on('error', (err) => {
+      if (epoch !== connectionEpoch || disposed) return;
+      connectionState.lastError = err.message;
+      if (connectionState.status !== 'connected') {
+        connectionState.status = 'error';
+      }
+      logger.warn(`[qq/gateway] QQBot 错误: ${err.message}`);
+    });
+
+    try {
+      bot.on('disconnected', (evt) => {
+        if (epoch !== connectionEpoch || disposed) return;
+        connectionState.lastCloseCode = evt.code;
+        if ((evt.code === 4914 || evt.code === 4915) && !disposed) {
+          const nextIntents = customIntents === undefined
+            ? INTENTS_GROUP_C2C_INTERACTION
+            : customIntents === INTENTS_GROUP_C2C_INTERACTION
+              ? INTENTS_GROUP_C2C_ONLY
+              : undefined;
+          if (nextIntents !== undefined) {
+            logger.warn(`[qq/gateway] 网关以 intents 限制断开 (code=${evt.code})，降级 intents=0x${nextIntents.toString(16)} 重试`);
+            void startConnection(config.appId, config.appSecret, nextIntents);
+            return;
+          }
+        }
+        connectionState.status = evt.willReconnect ? 'connecting' : 'disconnected';
+        if (evt.reason) connectionState.lastError = `连接断开 (${evt.code}): ${evt.reason}`;
+        logger.warn(`[qq/gateway] QQBot 断线 (code=${evt.code}, willReconnect=${evt.willReconnect}): ${evt.reason}`);
+      });
+    } catch {
+      // Older transport guard
+    }
+  };
+
+  const stopActiveBot = () => {
+    connectionEpoch += 1;
+    const prev = activeBot;
+    activeBot = undefined;
+    if (prev) {
+      try {
+        prev.stop();
+      } catch {
+        // Ignore stop error
+      }
+    }
+  };
+
+  const startConnection = async (appId: string, appSecret: string, customIntents?: number): Promise<QQConnectionStatus> => {
+    stopActiveBot();
+    const cleanId = appId.trim();
+    const cleanSecret = appSecret.trim();
+    config.appId = cleanId;
+    config.appSecret = cleanSecret;
+    runtime.appId = cleanId;
+    runtime.configureQQ(config);
+
+    if (disposed || config.zeta?.connectQQ === false || !cleanId || !cleanSecret) {
+      connectionState.status = 'unbound';
+      connectionState.appId = cleanId || undefined;
+      connectionState.lastError = undefined;
+      connectionState.lastCloseCode = undefined;
+      return { ...connectionState };
+    }
+
+    const epoch = connectionEpoch;
+    connectionState.status = 'connecting';
+    connectionState.appId = cleanId;
+    connectionState.lastError = undefined;
+    connectionState.lastCloseCode = undefined;
+
+    const bot = new QQBot({
+      appId: cleanId,
+      appSecret: cleanSecret,
+      transport: 'websocket',
+      baseUrl: process.env.QQBOT_BASE_URL?.replace(/\/+$/, '') || 'https://api.bot.qq.com',
+      tokenBaseUrl: process.env.QQBOT_TOKEN_BASE_URL?.replace(/\/+$/, '') || 'https://api.bot.qq.com',
+      markdownSupport: false,
+      userAgent: buildUserAgent(),
+      logger,
+      ...(customIntents !== undefined ? { intents: customIntents } : {}),
+    });
+
+    wireBot(bot, epoch, customIntents);
+    activeBot = bot;
+
+    bot.start().catch((err) => {
+      if (epoch !== connectionEpoch || disposed) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      connectionState.status = 'error';
+      connectionState.lastError = msg;
+      logger.error(`[qq/gateway] 启动 QQ 网关失败: ${msg}`);
+    });
+
+    return { ...connectionState };
+  };
+
+  const stopCleanup = startMediaCleanup(mediaRoot, config.media.ttlHours, logger);
+  rotator.start();
+
+  const connect = config.zeta?.connectQQ !== false && Boolean(config.appId.trim() && config.appSecret.trim());
+  if (connect) {
+    void startConnection(config.appId, config.appSecret);
+  }
+
+  return {
+    get bot() {
+      return activeBot;
+    },
+    manager,
+    rotator,
+    getConnectionStatus: () => ({ ...connectionState }),
+    reconnect: (appId?: string, appSecret?: string) =>
+      startConnection(appId ?? config.appId, appSecret ?? config.appSecret),
+    disconnect: async () => {
+      stopActiveBot();
+      connectionState.status = 'unbound';
+      connectionState.lastError = undefined;
+      connectionState.lastCloseCode = undefined;
+    },
+    dispose: async () => {
+      disposed = true;
+      stopCleanup();
+      await rotator.dispose();
+      batcher.dispose();
+      outbound.dispose();
+      questionChannel.dispose();
+      approvalChannel.dispose();
+      stopActiveBot();
+      await manager.disposeAll();
+    },
+  };
+}
