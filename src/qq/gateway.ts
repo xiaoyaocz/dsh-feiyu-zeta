@@ -21,7 +21,7 @@ import type { ChatScope, Logger, QuotedAttachment, RawAttachment, ReplyTarget } 
 import { InboundBatcher, type QueuedInboundMessage } from './batcher.ts';
 import { handleSlashCommand } from './commands.ts';
 import { registerConversationTools } from './conversations.ts';
-import { registerForwardTool } from './forwarded.ts';
+import { extractAllMsgElements, registerForwardTool } from './forwarded.ts';
 import { GroupHistoryStore } from './history-store.ts';
 import { processInboundBatch } from './inbound.ts';
 import { ApprovalChannel, QuestionChannel } from './interactions.ts';
@@ -59,19 +59,20 @@ function mapRawAttachments(raw: QQBotInboundMessage['attachments']): RawAttachme
 }
 
 function extractQuotedInfo(msg: QQBotInboundMessage): { quotedText?: string; quotedAttachments?: QuotedAttachment[] } {
-  const firstEl = Array.isArray(msg.msgElements) ? msg.msgElements[0] : undefined;
-  if (!firstEl) return {};
-  const quotedText = firstEl.content?.trim() || undefined;
-  const quotedAttachments: QuotedAttachment[] | undefined = Array.isArray(firstEl.attachments)
-    ? firstEl.attachments.map((a) => ({
-        contentType: a.content_type || 'application/octet-stream',
+  const extracted = extractAllMsgElements(msg.msgElements, msg.raw);
+  const quotedAttachments: QuotedAttachment[] | undefined = extracted.attachments.length
+    ? extracted.attachments.map((a) => ({
+        contentType: a.contentType || 'application/octet-stream',
         filename: a.filename,
         url: a.url,
-        asrText: a.asr_refer_text,
-        voiceWavUrl: a.voice_wav_url,
+        asrText: a.asrText,
+        voiceWavUrl: a.voiceWavUrl,
       }))
     : undefined;
-  return { quotedText, quotedAttachments };
+  return {
+    ...(extracted.combinedText ? { quotedText: extracted.combinedText } : {}),
+    ...(quotedAttachments ? { quotedAttachments } : {}),
+  };
 }
 
 export async function bootstrapGateway(options: {
@@ -192,7 +193,7 @@ export async function bootstrapGateway(options: {
   });
 
   const batcher = new InboundBatcher({
-    debounceMs: 450,
+    resolveTiming: () => runtime.state.settings.chat,
     maxQueue: config.maxQueue,
     logger,
     onBatch: async (batch) => {
@@ -205,6 +206,8 @@ export async function bootstrapGateway(options: {
         outbound,
         history,
         sendQuickReply: sendReplyText,
+        resolveApiGateway: () => activeBot?.api,
+        takePendingPrefix: (key, predicate) => batcher.takePendingPrefix(key, predicate),
         logger,
       });
     },

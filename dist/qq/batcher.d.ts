@@ -22,19 +22,30 @@ export interface InboundBatch {
     items: QueuedInboundMessage[];
     replyTarget: ReplyTarget;
 }
+export interface BatchTimingConfig {
+    c2cWaitMs: number;
+    c2cMaxWaitMs: number;
+    groupWaitMs: number;
+    groupMentionWaitMs: number;
+    groupMaxWaitMs: number;
+}
 export declare class InboundBatcher {
     private readonly options;
     private readonly buckets;
     constructor(options: {
         debounceMs?: number;
+        resolveTiming?: () => Partial<BatchTimingConfig> | undefined;
         maxQueue?: number;
         logger?: Logger;
         onBatch: (batch: InboundBatch) => Promise<void>;
     });
+    private resolveTiming;
+    private scheduleFlush;
     enqueue(item: QueuedInboundMessage): {
         accepted: boolean;
         reason?: string;
     };
+    takePendingPrefix(key: string, predicate: (item: QueuedInboundMessage) => boolean): QueuedInboundMessage[];
     private flushKey;
     drain(): Promise<void>;
     dispose(): void;

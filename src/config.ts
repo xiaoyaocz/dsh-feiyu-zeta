@@ -104,7 +104,7 @@ export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
     ttlHours: 24,
   }).description('多媒体附件配置'),
   vision: Schema.object({
-    enabled: Schema.boolean().default(false).description('主模型纯文本时是否启用兜底视觉模型'),
+    enabled: Schema.boolean().default(true).description('主模型纯文本时是否启用兜底视觉模型'),
     provider: Schema.string().default('').description('兜底视觉模型 provider'),
     model: Schema.string().default('').description('兜底视觉模型 id'),
     defaultPrompt: Schema.string().default('请用简洁自然的中文描述这张图片里看到了什么，保留关键文字、画面细节和情绪氛围。').description('默认识图提示词'),
@@ -112,7 +112,7 @@ export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
     maxTokens: Schema.number().default(1024).description('识图输出 token 上限'),
     timeoutMs: Schema.number().default(120000).description('识图超时(ms)'),
   }).default({
-    enabled: false,
+    enabled: true,
     provider: '',
     model: '',
     defaultPrompt: '请用简洁自然的中文描述这张图片里看到了什么，保留关键文字、画面细节和情绪氛围。',

@@ -12,8 +12,13 @@ export function requestAuthority(appId, sources, administrators) {
         ...(senderId ? { senderId } : {}),
     });
 }
-/** Keep ordinary group messages batched while isolating each administrator into their own sequential batch. */
-export function splitRequestBatches(items, senderFor, isAdministrator) {
+/** Keep ordinary group messages batched while optionally merging mixed admin/member bursts or isolating each administrator. */
+export function splitRequestBatches(items, senderFor, isAdministrator, options) {
+    if (!items.length)
+        return [];
+    if (options?.mergeMixed) {
+        return [[...items]];
+    }
     const batches = [];
     let previousAdministrator;
     for (const item of items) {

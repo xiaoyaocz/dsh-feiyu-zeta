@@ -10,9 +10,17 @@ import { qqConversationKey } from '../core/state.ts';
 import type { Logger, QuotedAttachment, RawAttachment, ReplyTarget } from '../types.ts';
 import type { InboundBatch, QueuedInboundMessage } from './batcher.ts';
 import { isNaturalStopPhrase } from './commands.ts';
-import { downloadAttachments } from './downloader.ts';
+import { downloadAttachments, normalizeDownloadUrl, type DownloadedAttachment } from './downloader.ts';
 import { processInboundFileAttachment } from './file-reader.ts';
-import { summarizeForwardedRaw } from './forwarded.ts';
+import {
+  extractInlineAttachmentsFromText,
+  fetchForwardById,
+  parseMultiMsgTextOrXml,
+  rewriteInlineAttachmentUrls,
+  summarizeForwardedRaw,
+  tryParseNestedForwardBytes,
+  type ApiGatewayLike,
+} from './forwarded.ts';
 import type { GroupHistoryStore } from './history-store.ts';
 import type { OutboundCoordinator } from './outbound.ts';
 import { transcribeInboundVoice } from './voice-asr.ts';
@@ -27,7 +35,44 @@ export interface InboundDeps {
   outbound: OutboundCoordinator;
   history: GroupHistoryStore;
   sendQuickReply: (target: ReplyTarget, text: string) => Promise<void>;
+  resolveApiGateway?: () => ApiGatewayLike | undefined;
+  takePendingPrefix?: (key: string, predicate: (item: QueuedInboundMessage) => boolean) => QueuedInboundMessage[];
   logger?: Logger;
+}
+
+export interface PendingFollowupContext {
+  scope: 'c2c' | 'group';
+  currentIsSingleAdmin: boolean;
+  adminSenderId?: string;
+  currentHasAdmin: boolean;
+  mergeMixedGroup: boolean;
+  isAdmin: (senderId: string) => boolean;
+}
+
+export function canAbsorbPendingFollowup(
+  candidate: QueuedInboundMessage,
+  context: PendingFollowupContext,
+): boolean {
+  if (isNaturalStopPhrase(candidate.text)) return false;
+  if (candidate.attachments.length > 0 || (candidate.quotedAttachments?.length ?? 0) > 0) return false;
+  if (parseMultiMsgTextOrXml(candidate.text) || (candidate.quotedText && parseMultiMsgTextOrXml(candidate.quotedText))) {
+    return false;
+  }
+  if (summarizeForwardedRaw(candidate.rawPayload)) return false;
+  if (
+    extractInlineAttachmentsFromText(candidate.text).attachments.length > 0 ||
+    (candidate.quotedText && extractInlineAttachmentsFromText(candidate.quotedText).attachments.length > 0)
+  ) {
+    return false;
+  }
+
+  if (context.currentIsSingleAdmin) {
+    return candidate.senderId === context.adminSenderId;
+  }
+  if (context.isAdmin(candidate.senderId)) {
+    return context.scope === 'group' && context.mergeMixedGroup && context.currentHasAdmin;
+  }
+  return true;
 }
 
 function summarizeBatchUserText(items: readonly QueuedInboundMessage[], isGroup: boolean): string {
@@ -47,15 +92,21 @@ function summarizeBatchUserText(items: readonly QueuedInboundMessage[], isGroup:
 export async function processInboundBatch(batch: InboundBatch, deps: InboundDeps): Promise<void> {
   await deps.runtime.waitForMaintenance();
 
+  const mergeMixed = batch.scope === 'group' && deps.runtime.state.settings.chat.mergeMixedGroupAdmin;
   const subBatches = splitRequestBatches(
     batch.items,
     (item) => item.senderId,
     (senderId) => deps.runtime.isAdministrator(senderId),
+    { mergeMixed },
   );
 
-  for (const items of subBatches) {
+  for (let i = 0; i < subBatches.length; i++) {
+    const items = subBatches[i]!;
     if (!items.length) continue;
-    await processSubBatch(items, batch.scope, batch.peerId, deps);
+    await processSubBatch(items, batch.scope, batch.peerId, deps, {
+      batchKey: batch.key,
+      allowAbsorbPending: i === subBatches.length - 1,
+    });
   }
 }
 
@@ -64,9 +115,10 @@ async function processSubBatch(
   scope: 'c2c' | 'group',
   peerId: string,
   deps: InboundDeps,
+  options?: { batchKey: string; allowAbsorbPending: boolean },
 ): Promise<void> {
   const last = items[items.length - 1]!;
-  const replyTarget = last.replyTarget;
+  let replyTarget = last.replyTarget;
   const primarySenderId = last.senderId;
   const convKey = qqConversationKey(deps.runtime.appId, scope, peerId);
 
@@ -136,38 +188,194 @@ async function processSubBatch(
   }, Math.max(5000, deps.config.processingTimeoutMs));
   timeoutTimer.unref?.();
 
-  // Gather inbound, quoted, and forwarded attachments
+  // Gather inbound, quoted, inline-serialized, and multi-layer forwarded attachments
   const rawAttachments: Array<RawAttachment | QuotedAttachment> = [];
-  const forwardSummaries: string[] = [];
-  for (const item of items) {
-    rawAttachments.push(...item.attachments);
-    if (item.quotedAttachments?.length) {
-      rawAttachments.push(...item.quotedAttachments);
+  const seenAttachmentUrls = new Set<string>();
+  const enqueueAttachment = (att: RawAttachment | QuotedAttachment) => {
+    const rawUrl = 'url' in att ? att.url : undefined;
+    if (rawUrl) {
+      const norm = normalizeDownloadUrl(rawUrl);
+      if (seenAttachmentUrls.has(norm)) return;
+      seenAttachmentUrls.add(norm);
     }
+    rawAttachments.push(att);
+  };
+
+  const forwardSummaries: string[] = [];
+  const seenForwardIds = new Set<string>();
+  const pendingForwardIds: string[] = [];
+  let hasUnexpandedNestedForward = false;
+
+  const collectFromSummary = (summary: NonNullable<ReturnType<typeof summarizeForwardedRaw>>, dedupAgainstQuoted?: string) => {
+    const cleanText = summary.textSummary.trim();
+    if (cleanText && (!dedupAgainstQuoted || !dedupAgainstQuoted.includes(cleanText))) {
+      if (!forwardSummaries.includes(cleanText)) forwardSummaries.push(cleanText);
+    }
+    for (const att of summary.attachments) {
+      enqueueAttachment({
+        content_type: att.contentType,
+        filename: att.filename || 'forward-attachment',
+        size: att.size ?? 0,
+        url: att.url,
+        width: att.width,
+        height: att.height,
+        asr_refer_text: att.asrText,
+        voice_wav_url: att.voiceWavUrl,
+      });
+    }
+    for (const img of summary.imageUrls) {
+      enqueueAttachment({
+        content_type: 'image/jpeg',
+        filename: img.filename,
+        size: 0,
+        url: img.url,
+      });
+    }
+    for (const fid of summary.forwardIds) {
+      if (!seenForwardIds.has(fid)) {
+        seenForwardIds.add(fid);
+        pendingForwardIds.push(fid);
+      }
+    }
+    if (summary.hasUnexpandedNestedForward) hasUnexpandedNestedForward = true;
+  };
+
+  for (const item of items) {
+    for (const att of item.attachments) enqueueAttachment(att);
+    if (item.quotedAttachments?.length) {
+      for (const qa of item.quotedAttachments) enqueueAttachment(qa);
+    }
+
+    for (const srcText of [item.text, item.quotedText]) {
+      if (!srcText) continue;
+      const multi = parseMultiMsgTextOrXml(srcText);
+      if (multi) {
+        collectFromSummary(multi, item.quotedText);
+      } else {
+        const inline = extractInlineAttachmentsFromText(srcText);
+        for (const att of inline.attachments) {
+          enqueueAttachment({
+            content_type: att.contentType,
+            filename: att.filename || 'forward-attachment',
+            size: att.size ?? 0,
+            url: att.url,
+            width: att.width,
+            height: att.height,
+            asr_refer_text: att.asrText,
+            voice_wav_url: att.voiceWavUrl,
+          });
+        }
+        for (const fid of inline.forwardIds) {
+          if (!seenForwardIds.has(fid)) {
+            seenForwardIds.add(fid);
+            pendingForwardIds.push(fid);
+          }
+        }
+        if (inline.hasUnexpandedNestedForward) hasUnexpandedNestedForward = true;
+      }
+    }
+
     const fwd = summarizeForwardedRaw(item.rawPayload);
     if (fwd) {
-      forwardSummaries.push(fwd.textSummary);
-      for (const img of fwd.imageUrls.slice(0, 4)) {
-        rawAttachments.push({
-          content_type: 'image/jpeg',
-          filename: img.filename,
-          size: 0,
-          url: img.url,
+      collectFromSummary(fwd, item.quotedText);
+    }
+  }
+
+  // Try automatic API expansion for unexpanded forward IDs (multi-layer recursion up to depth 3)
+  const apiGateway = deps.resolveApiGateway?.();
+  if (apiGateway && pendingForwardIds.length > 0 && (hasUnexpandedNestedForward || forwardSummaries.length === 0)) {
+    let fetchedCount = 0;
+    const expandedQueue = pendingForwardIds.map((id) => ({ id, layer: 1 }));
+    while (expandedQueue.length > 0 && fetchedCount < 4) {
+      const next = expandedQueue.shift()!;
+      if (next.layer > 3) continue;
+      fetchedCount += 1;
+      const fetched = await fetchForwardById(apiGateway, next.id, scope, peerId).catch(() => undefined);
+      if (!fetched) continue;
+      forwardSummaries.push(`[合并转发展开（第 ${next.layer} 层 · ${next.id}）]\n${fetched.textSummary}`);
+      for (const att of fetched.attachments) {
+        enqueueAttachment({
+          content_type: att.contentType,
+          filename: att.filename || 'forward-attachment',
+          size: att.size ?? 0,
+          url: att.url,
+          width: att.width,
+          height: att.height,
+          asr_refer_text: att.asrText,
+          voice_wav_url: att.voiceWavUrl,
         });
+      }
+      for (const childId of fetched.forwardIds) {
+        if (!seenForwardIds.has(childId)) {
+          seenForwardIds.add(childId);
+          expandedQueue.push({ id: childId, layer: next.layer + 1 });
+        }
       }
     }
   }
 
+  const MAX_TURN_ATTACHMENTS = 12;
   const mediaDir = join(deps.runtime.dataDir, 'qq-media');
   const maxBytes = Math.max(1, deps.config.media.maxMB) * 1024 * 1024;
-  const downloadResult = await downloadAttachments(rawAttachments, mediaDir, {
+  const downloadResult = await downloadAttachments(rawAttachments.slice(0, MAX_TURN_ATTACHMENTS), mediaDir, {
     maxBytes,
     timeoutMs: 20_000,
     signal: timeoutCtl.signal,
     logger: deps.logger,
   });
 
-  const recentAttachmentPaths = downloadResult.items.map((a) => a.localPath);
+  // Check if any downloaded file attachment is itself a nested MultiMsg XML/JSON/chat-record -> expand recursively up to depth 4
+  const processedDownloaded: DownloadedAttachment[] = [];
+  const allFailures = [...downloadResult.failures];
+  const queueToInspect: Array<{ att: DownloadedAttachment; layer: number }> = downloadResult.items.map((att) => ({
+    att,
+    layer: 1,
+  }));
+
+  while (queueToInspect.length > 0) {
+    const { att, layer } = queueToInspect.shift()!;
+    if (att.category === 'file' && layer <= 4) {
+      const nested = tryParseNestedForwardBytes(att.bytes, att.filename, att.contentType);
+      if (nested) {
+        forwardSummaries.push(`[嵌套转发文件展开（第 ${layer} 层 · ${att.filename}）]\n${nested.textSummary}`);
+        if (nested.hasUnexpandedNestedForward) hasUnexpandedNestedForward = true;
+        const nextLayerBatch: RawAttachment[] = [];
+        for (const sub of nested.attachments) {
+          const norm = normalizeDownloadUrl(sub.url);
+          if (seenAttachmentUrls.has(norm) || processedDownloaded.length + queueToInspect.length + nextLayerBatch.length >= MAX_TURN_ATTACHMENTS) {
+            continue;
+          }
+          seenAttachmentUrls.add(norm);
+          nextLayerBatch.push({
+            content_type: sub.contentType,
+            filename: sub.filename || `nested-${layer}.jpg`,
+            size: sub.size ?? 0,
+            url: sub.url,
+            width: sub.width,
+            height: sub.height,
+            asr_refer_text: sub.asrText,
+            voice_wav_url: sub.voiceWavUrl,
+          });
+        }
+        if (nextLayerBatch.length > 0) {
+          const subRes = await downloadAttachments(nextLayerBatch, mediaDir, {
+            maxBytes,
+            timeoutMs: 20_000,
+            signal: timeoutCtl.signal,
+            logger: deps.logger,
+          });
+          allFailures.push(...subRes.failures);
+          for (const subItem of subRes.items) {
+            queueToInspect.push({ att: subItem, layer: layer + 1 });
+          }
+        }
+        continue;
+      }
+    }
+    processedDownloaded.push(att);
+  }
+
+  const recentAttachmentPaths = processedDownloaded.map((a) => a.localPath);
   if (recentAttachmentPaths.length) {
     deps.runtime.noteAttachments(record.agent, recentAttachmentPaths);
   }
@@ -177,6 +385,7 @@ async function processSubBatch(
 
   const contentBlocks: ContentBlock[] = [];
   const attachmentNotes: string[] = [];
+  const urlStatusMap = new Map<string, string>();
   let mimoKeyPromise: Promise<string | undefined> | undefined;
   const getMimoKey = () => {
     if (!mimoKeyPromise) {
@@ -185,7 +394,7 @@ async function processSubBatch(
     return mimoKeyPromise;
   };
 
-  for (const att of downloadResult.items) {
+  for (const att of processedDownloaded) {
     if (att.category === 'image') {
       let attachedNative = false;
       if (nativeImageReady) {
@@ -194,6 +403,7 @@ async function processSubBatch(
           contentBlocks.push(imgRes.block);
           attachedNative = true;
           attachmentNotes.push(`[图片 ${att.filename}，本地路径: ${att.localPath}]`);
+          if (att.url) urlStatusMap.set(normalizeDownloadUrl(att.url), `（已下载并加载图片：${att.filename}）`);
         }
       }
       if (!attachedNative) {
@@ -202,17 +412,26 @@ async function processSubBatch(
             ctx: deps.ctx,
             visionConfig: deps.config.vision,
             imagePath: att.localPath,
+            mediaDir,
             resolveVisionRoute: (explicit) => deps.manager.modelResolver.resolveVisionRoute(explicit),
             signal: timeoutCtl.signal,
             logger: deps.logger,
           });
           if (vision.ok && vision.description) {
             attachmentNotes.push(`[图片 ${att.filename} 画面内容: ${vision.description}（本地路径: ${att.localPath}）]`);
+            if (att.url) {
+              urlStatusMap.set(
+                normalizeDownloadUrl(att.url),
+                `（已识图 ${att.filename}：${vision.description.slice(0, 120)}${vision.description.length > 120 ? '...' : ''}）`,
+              );
+            }
             continue;
           }
           attachmentNotes.push(`[图片 ${att.filename}（本地路径: ${att.localPath}，暂无法直接识别：${vision.error || '识图未响应'}）]`);
+          if (att.url) urlStatusMap.set(normalizeDownloadUrl(att.url), `（图片已下载至本地 ${att.localPath}，可用 inspect_image 查看）`);
         } else {
           attachmentNotes.push(`[图片 ${att.filename}（本地路径: ${att.localPath}，当前模型不支持看图且未开启辅助识图）]`);
+          if (att.url) urlStatusMap.set(normalizeDownloadUrl(att.url), `（图片已下载至本地 ${att.localPath}）`);
         }
       }
       continue;
@@ -234,6 +453,7 @@ async function processSubBatch(
       });
       if (asr.text) {
         attachmentNotes.push(`[语音消息 ${att.filename} 转写]: ${asr.text}`);
+        if (att.url) urlStatusMap.set(normalizeDownloadUrl(att.url), `（语音已转写：${asr.text}）`);
       } else {
         attachmentNotes.push(`[语音消息 ${att.filename}: ${asr.error || '未转写出文字'}]`);
       }
@@ -242,6 +462,7 @@ async function processSubBatch(
 
     if (att.category === 'video') {
       attachmentNotes.push(`[视频 ${att.filename} (${att.size} 字节), 本地路径: ${att.localPath}]`);
+      if (att.url) urlStatusMap.set(normalizeDownloadUrl(att.url), `（视频已下载：${att.localPath}）`);
       continue;
     }
 
@@ -260,26 +481,94 @@ async function processSubBatch(
     } else {
       attachmentNotes.push(`[文件 ${fileRes.filename} (${att.size} 字节), 本地路径: ${fileRes.localPath}]`);
     }
+    if (att.url) urlStatusMap.set(normalizeDownloadUrl(att.url), `（文件已读取：${fileRes.filename}）`);
   }
 
-  for (const failure of downloadResult.failures) {
+  for (const failure of allFailures) {
     attachmentNotes.push(`[附件 ${failure.filename} 下载失败: ${failure.error}]`);
+    if (failure.url) urlStatusMap.set(normalizeDownloadUrl(failure.url), `（附件下载失败：${failure.error}）`);
   }
+
+  // Absorb contiguous plain-text follow-ups that arrived during preprocessing (attachment download / vision / ASR)
+  const effectiveItems: QueuedInboundMessage[] = [...items];
+  if (options?.allowAbsorbPending && deps.takePendingPrefix) {
+    const firstSender = effectiveItems[0]?.senderId;
+    const isAdmin = (senderId: string) => deps.runtime.isAdministrator(senderId);
+    const currentIsSingleAdmin =
+      !!firstSender &&
+      isAdmin(firstSender) &&
+      effectiveItems.every((item) => item.senderId === firstSender);
+    const currentHasAdmin = effectiveItems.some((item) => isAdmin(item.senderId));
+    const mergeMixedGroup = scope === 'group' && deps.runtime.state.settings.chat.mergeMixedGroupAdmin;
+
+    const absorbed = deps.takePendingPrefix(options.batchKey, (candidate) =>
+      canAbsorbPendingFollowup(candidate, {
+        scope,
+        currentIsSingleAdmin,
+        ...(currentIsSingleAdmin ? { adminSenderId: firstSender } : {}),
+        currentHasAdmin,
+        mergeMixedGroup,
+        isAdmin,
+      }),
+    );
+
+    if (absorbed.length > 0) {
+      effectiveItems.push(...absorbed);
+      const absorbedLast = effectiveItems[effectiveItems.length - 1]!;
+      replyTarget = absorbedLast.replyTarget;
+      record.replyTarget = replyTarget;
+      for (const item of absorbed) {
+        const person = deps.runtime.memory.observePerson({
+          appId: deps.runtime.appId,
+          scope,
+          openId: item.senderId,
+          rawName: item.senderName,
+          seenAt: item.receivedAt,
+        });
+        if (scope === 'group' && deps.runtime.appId) {
+          deps.runtime.memory.observeGroupMember({
+            appId: deps.runtime.appId,
+            groupOpenId: peerId,
+            memberOpenId: item.senderId,
+            personId: person.id,
+            displayName: person.displayName,
+            seenAt: item.receivedAt,
+          });
+        }
+        if (!speakerPersonIds.includes(person.id)) speakerPersonIds.push(person.id);
+        personNameByOpenId.set(item.senderId, person.displayName);
+      }
+      await deps.runtime.state.observeConversation({
+        appId: deps.runtime.appId,
+        scope,
+        peerId,
+        title: label,
+        active: true,
+        seenAt: absorbedLast.receivedAt,
+      }).catch(() => {});
+    }
+  }
+
+  const latest = effectiveItems[effectiveItems.length - 1]!;
 
   // Format clean, natural message text without robotic prompt boilerplate
   const lines: string[] = [];
   if (scope === 'group') {
-    const excludeIds = new Set(items.map((i) => i.msgId));
+    const excludeIds = new Set(effectiveItems.map((i) => i.msgId));
     const recentContext = deps.history.format(peerId, excludeIds, 8);
     if (recentContext) {
       lines.push(`（刚才群里几句话：\n${recentContext}\n）`);
     }
+    if (effectiveItems.length > 1) {
+      lines.push(`（刚才连续收到 ${effectiveItems.length} 条群消息，请结合上下文整体合并回复一次即可，不必逐条点名回答）`);
+    }
   }
 
-  for (const item of items) {
+  for (const item of effectiveItems) {
     const who = personNameByOpenId.get(item.senderId) || item.senderName || item.senderId.slice(0, 6);
     if (item.quotedText) {
-      lines.push(`[引用消息: ${item.quotedText}]`);
+      const cleanedQuote = rewriteInlineAttachmentUrls(item.quotedText, urlStatusMap);
+      lines.push(`[引用消息: ${cleanedQuote}]`);
     }
     const body = item.text.trim();
     if (scope === 'group') {
@@ -290,7 +579,10 @@ async function processSubBatch(
   }
 
   if (forwardSummaries.length) {
-    lines.push(...forwardSummaries.map((s) => `[合并转发记录]\n${s}`));
+    lines.push(...forwardSummaries.map((s) => `[合并转发记录]\n${rewriteInlineAttachmentUrls(s, urlStatusMap)}`));
+  }
+  if (hasUnexpandedNestedForward) {
+    lines.push('[提示：该转发消息中包含更深一层嵌套的聊天记录/转发消息，QQ 开放平台服务端未下发该内层原文；如果需要查看最内层内容，可以让对方把内层聊天记录单独转发一次。]');
   }
   if (attachmentNotes.length) {
     lines.push(...attachmentNotes);
@@ -299,7 +591,7 @@ async function processSubBatch(
   const finalText = lines.join('\n').trim() || '(收到一条消息)';
   contentBlocks.push({ type: 'text', text: finalText });
 
-  const sources: RequestSource[] = items.map((m) => ({
+  const sources: RequestSource[] = effectiveItems.map((m) => ({
     senderId: m.senderId,
     messageId: m.msgId,
     text: m.text,
@@ -308,7 +600,7 @@ async function processSubBatch(
   const turnMeta = {
     conversationLabel: label,
     speakerPersonIds,
-    queryText: items.map((m) => m.text).filter(Boolean).join(' ').trim(),
+    queryText: effectiveItems.map((m) => m.text).filter(Boolean).join(' ').trim(),
     recentAttachmentPaths,
     sessionMessageCount,
   };
@@ -326,15 +618,15 @@ async function processSubBatch(
     const assistantText = await deps.outbound.waitForTurnDelivery(record.sessionId);
 
     const skipped = deps.runtime.isGroupSkipped(record.agent);
-    if (!skipped && (assistantText || items.some((i) => i.text.trim()))) {
-      const userSummary = summarizeBatchUserText(items, scope === 'group');
+    if (!skipped && (assistantText || effectiveItems.some((i) => i.text.trim()))) {
+      const userSummary = summarizeBatchUserText(effectiveItems, scope === 'group');
       deps.runtime.memory.recordTurn({
         conversationKey: convKey,
         conversationLabel: label,
         scope,
         peerId,
         speakerPersonIds,
-        speakerName: personNameByOpenId.get(primarySenderId) || last.senderName,
+        speakerName: personNameByOpenId.get(latest.senderId) || latest.senderName,
         userText: userSummary || '(多媒体消息)',
         assistantText,
         mood: deps.runtime.state.identity.mood,

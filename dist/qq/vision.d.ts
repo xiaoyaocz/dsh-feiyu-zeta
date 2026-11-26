@@ -12,6 +12,7 @@ export declare function describeImageWithVision(options: {
     ctx: Context;
     visionConfig: VisionConfig;
     imagePath: string;
+    mediaDir?: string;
     prompt?: string;
     resolveVisionRoute?: (explicit?: {
         provider?: string;
@@ -25,6 +26,7 @@ export declare function describeImageWithVision(options: {
 }): Promise<{
     ok: boolean;
     description?: string;
+    localPath?: string;
     error?: string;
 }>;
 export declare function registerVisionTool(runtime: CompanionRuntime, getVisionConfig: () => VisionConfig, resolveVisionRoute?: (explicit?: {

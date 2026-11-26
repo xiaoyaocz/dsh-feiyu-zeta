@@ -37,6 +37,8 @@ describe('persona/prompt-builder', () => {
 
     expect(groupPrompt).toContain(settings.name);
     expect(groupPrompt).toContain('chat_skip');
+    expect(groupPrompt).toContain('多条连续消息');
+    expect(groupPrompt).toContain('整体回应一次');
     expect(groupPrompt).toContain('|||');
     expect(groupPrompt).not.toMatch(/DeepSeek Harness|software engineering|bash|tool call conventions/i);
 

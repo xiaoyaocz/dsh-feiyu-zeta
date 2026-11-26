@@ -32,12 +32,21 @@ export function requestAuthority(
   });
 }
 
-/** Keep ordinary group messages batched while isolating each administrator into their own sequential batch. */
+export interface SplitRequestBatchesOptions {
+  mergeMixed?: boolean;
+}
+
+/** Keep ordinary group messages batched while optionally merging mixed admin/member bursts or isolating each administrator. */
 export function splitRequestBatches<T>(
   items: readonly T[],
   senderFor: (item: T) => string,
   isAdministrator: (senderId: string) => boolean,
+  options?: SplitRequestBatchesOptions,
 ): T[][] {
+  if (!items.length) return [];
+  if (options?.mergeMixed) {
+    return [[...items]];
+  }
   const batches: T[][] = [];
   let previousAdministrator: string | undefined;
   for (const item of items) {

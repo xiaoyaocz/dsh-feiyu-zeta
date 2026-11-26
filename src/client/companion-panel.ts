@@ -115,6 +115,15 @@ interface StateResponse {
   };
   settings: {
     security: { administrators: string[] };
+    chat: {
+      c2cWaitMs: number;
+      c2cMaxWaitMs: number;
+      groupWaitMs: number;
+      groupMentionWaitMs: number;
+      groupMaxWaitMs: number;
+      mergeMixedGroupAdmin: boolean;
+      multiBubble: boolean;
+    };
     conversations: { allowCrossRead: boolean; allowCrossSend: boolean };
     memory: {
       enabled: boolean;
@@ -1861,6 +1870,18 @@ export function CompanionPanel() {
     );
 
   const renderQqTab = () => {
+    const chatCfg = data.settings.chat ?? {
+      c2cWaitMs: 1500,
+      c2cMaxWaitMs: 5000,
+      groupWaitMs: 2500,
+      groupMentionWaitMs: 1500,
+      groupMaxWaitMs: 8000,
+      mergeMixedGroupAdmin: true,
+      multiBubble: true,
+    };
+    const updateChat = (partial: Partial<StateResponse['settings']['chat']>) =>
+      setData({ ...data, settings: { ...data.settings, chat: { ...chatCfg, ...partial } } });
+
     const rot = data.settings.rotation;
     const updateRot = (partial: Partial<StateResponse['settings']['rotation']>) =>
       setData({ ...data, settings: { ...data.settings, rotation: { ...rot, ...partial } } });
@@ -1875,6 +1896,136 @@ export function CompanionPanel() {
       { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
       h(BindPage, { onBound: () => void refreshState() }),
       h(ConfigPanel, { models: data.models, defaultModel: data.defaultModel, presets: data.presets }),
+      h(
+        'div',
+        { className: 'dfy-card' },
+        h(
+          'div',
+          { className: 'dfy-card-head' },
+          h(
+            'div',
+            null,
+            h('h3', { className: 'dfy-card-title' }, '消息聚合防连发（防逐条回复）'),
+            h('p', { className: 'dfy-card-desc' }, '群友或好友连续快速发送多条消息时，自动等待话音落下后合并成一轮再回复'),
+          ),
+          h(
+            'span',
+            { className: 'dfy-badge dfy-badge-brand' },
+            `群聊 ${(chatCfg.groupWaitMs / 1000).toFixed(1)}s · @ ${(chatCfg.groupMentionWaitMs / 1000).toFixed(1)}s`,
+          ),
+        ),
+        h(
+          'div',
+          { className: 'dfy-grid-2' },
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '群聊普通消息等待 (ms，0-15000)'),
+            h('input', {
+              type: 'number',
+              min: 0,
+              max: 15000,
+              step: 100,
+              className: 'dfy-input',
+              value: chatCfg.groupWaitMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateChat({ groupWaitMs: Math.max(0, Math.min(15000, Number(e.target.value) || 0)) }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '群聊 @机器人 等待 (ms，0-15000)'),
+            h('input', {
+              type: 'number',
+              min: 0,
+              max: 15000,
+              step: 100,
+              className: 'dfy-input',
+              value: chatCfg.groupMentionWaitMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateChat({ groupMentionWaitMs: Math.max(0, Math.min(15000, Number(e.target.value) || 0)) }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '群聊最长等待上限 (ms，500-30000)'),
+            h('input', {
+              type: 'number',
+              min: 500,
+              max: 30000,
+              step: 500,
+              className: 'dfy-input',
+              value: chatCfg.groupMaxWaitMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateChat({ groupMaxWaitMs: Math.max(500, Math.min(30000, Number(e.target.value) || 500)) }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '私聊连发等待 (ms，0-15000)'),
+            h('input', {
+              type: 'number',
+              min: 0,
+              max: 15000,
+              step: 100,
+              className: 'dfy-input',
+              value: chatCfg.c2cWaitMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateChat({ c2cWaitMs: Math.max(0, Math.min(15000, Number(e.target.value) || 0)) }),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '私聊最长等待上限 (ms，500-30000)'),
+            h('input', {
+              type: 'number',
+              min: 500,
+              max: 30000,
+              step: 500,
+              className: 'dfy-input',
+              value: chatCfg.c2cMaxWaitMs,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                updateChat({ c2cMaxWaitMs: Math.max(500, Math.min(30000, Number(e.target.value) || 500)) }),
+            }),
+          ),
+        ),
+        h(SwitchControl, {
+          title: '群聊管理员与普通群友混发时合并为一轮回复',
+          description: '开启后在同一等待窗口内混发的消息会按普通权限合并处理（避免反复拆轮回复）；管理员单独发言仍保留完整权限',
+          checked: chatCfg.mergeMixedGroupAdmin,
+          onChange: (checked) => void patchSettings({ chat: { mergeMixedGroupAdmin: checked } }),
+        }),
+        h(
+          'div',
+          { className: 'dfy-row' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dfy-btn dfy-btn-primary',
+              disabled: busy,
+              onClick: () =>
+                void patchSettings(
+                  {
+                    chat: {
+                      c2cWaitMs: chatCfg.c2cWaitMs,
+                      c2cMaxWaitMs: chatCfg.c2cMaxWaitMs,
+                      groupWaitMs: chatCfg.groupWaitMs,
+                      groupMentionWaitMs: chatCfg.groupMentionWaitMs,
+                      groupMaxWaitMs: chatCfg.groupMaxWaitMs,
+                    },
+                  },
+                  '消息聚合节奏已保存并实时生效',
+                ),
+            },
+            '保存聚合节奏',
+          ),
+        ),
+      ),
       h(
         'div',
         { className: 'dfy-card' },

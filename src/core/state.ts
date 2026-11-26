@@ -75,16 +75,20 @@ export const settingsSchema = z.object({
     administrators: z.array(z.string().trim().min(1).max(240)).max(100).default([]),
   }).strict().default({ administrators: [] }),
   chat: z.object({
-    c2cWaitMs: z.number().int().min(0).max(10000).default(1500),
-    c2cMaxWaitMs: z.number().int().min(1000).max(30000).default(5000),
-    groupWaitMs: z.number().int().min(0).max(10000).default(2000),
-    groupMaxWaitMs: z.number().int().min(1000).max(30000).default(6000),
+    c2cWaitMs: z.number().int().min(0).max(15000).default(1500),
+    c2cMaxWaitMs: z.number().int().min(500).max(30000).default(5000),
+    groupWaitMs: z.number().int().min(0).max(15000).default(2500),
+    groupMentionWaitMs: z.number().int().min(0).max(15000).default(1500),
+    groupMaxWaitMs: z.number().int().min(500).max(30000).default(8000),
+    mergeMixedGroupAdmin: z.boolean().default(true),
     multiBubble: z.boolean().default(true),
   }).strict().default({
     c2cWaitMs: 1500,
     c2cMaxWaitMs: 5000,
-    groupWaitMs: 2000,
-    groupMaxWaitMs: 6000,
+    groupWaitMs: 2500,
+    groupMentionWaitMs: 1500,
+    groupMaxWaitMs: 8000,
+    mergeMixedGroupAdmin: true,
     multiBubble: true,
   }),
   memory: z.object({
@@ -278,6 +282,7 @@ export const settingsSchema = z.object({
 }).strict();
 
 export type CompanionSettings = z.infer<typeof settingsSchema>;
+export type ChatBatchSettings = CompanionSettings['chat'];
 export type RotationSettings = CompanionSettings['rotation'];
 export const defaultSettings = (): CompanionSettings =>
   settingsSchema.parse({ ...DEFAULT_IDENTITY, habits: [...DEFAULT_IDENTITY.habits] });

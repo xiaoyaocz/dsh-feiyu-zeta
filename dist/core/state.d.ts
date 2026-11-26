@@ -71,7 +71,9 @@ export declare const settingsSchema: z.ZodObject<{
         c2cWaitMs: z.ZodDefault<z.ZodNumber>;
         c2cMaxWaitMs: z.ZodDefault<z.ZodNumber>;
         groupWaitMs: z.ZodDefault<z.ZodNumber>;
+        groupMentionWaitMs: z.ZodDefault<z.ZodNumber>;
         groupMaxWaitMs: z.ZodDefault<z.ZodNumber>;
+        mergeMixedGroupAdmin: z.ZodDefault<z.ZodBoolean>;
         multiBubble: z.ZodDefault<z.ZodBoolean>;
     }, z.core.$strict>>;
     memory: z.ZodDefault<z.ZodObject<{
@@ -192,6 +194,7 @@ export declare const settingsSchema: z.ZodObject<{
     }, z.core.$strict>>;
 }, z.core.$strict>;
 export type CompanionSettings = z.infer<typeof settingsSchema>;
+export type ChatBatchSettings = CompanionSettings['chat'];
 export type RotationSettings = CompanionSettings['rotation'];
 export declare const defaultSettings: () => CompanionSettings;
 declare const lifeSchema: z.ZodObject<{
@@ -270,7 +273,9 @@ export declare const stateSnapshotSchema: z.ZodObject<{
                 c2cWaitMs: z.ZodDefault<z.ZodNumber>;
                 c2cMaxWaitMs: z.ZodDefault<z.ZodNumber>;
                 groupWaitMs: z.ZodDefault<z.ZodNumber>;
+                groupMentionWaitMs: z.ZodDefault<z.ZodNumber>;
                 groupMaxWaitMs: z.ZodDefault<z.ZodNumber>;
+                mergeMixedGroupAdmin: z.ZodDefault<z.ZodBoolean>;
                 multiBubble: z.ZodDefault<z.ZodBoolean>;
             }, z.core.$strict>>;
             memory: z.ZodDefault<z.ZodObject<{

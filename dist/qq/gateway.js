@@ -6,7 +6,7 @@ import { buildUserAgent } from "../shared/utils.js";
 import { InboundBatcher } from "./batcher.js";
 import { handleSlashCommand } from "./commands.js";
 import { registerConversationTools } from "./conversations.js";
-import { registerForwardTool } from "./forwarded.js";
+import { extractAllMsgElements, registerForwardTool } from "./forwarded.js";
 import { GroupHistoryStore } from "./history-store.js";
 import { processInboundBatch } from "./inbound.js";
 import { ApprovalChannel, QuestionChannel } from "./interactions.js";
@@ -31,20 +31,20 @@ function mapRawAttachments(raw) {
     }));
 }
 function extractQuotedInfo(msg) {
-    const firstEl = Array.isArray(msg.msgElements) ? msg.msgElements[0] : undefined;
-    if (!firstEl)
-        return {};
-    const quotedText = firstEl.content?.trim() || undefined;
-    const quotedAttachments = Array.isArray(firstEl.attachments)
-        ? firstEl.attachments.map((a) => ({
-            contentType: a.content_type || 'application/octet-stream',
+    const extracted = extractAllMsgElements(msg.msgElements, msg.raw);
+    const quotedAttachments = extracted.attachments.length
+        ? extracted.attachments.map((a) => ({
+            contentType: a.contentType || 'application/octet-stream',
             filename: a.filename,
             url: a.url,
-            asrText: a.asr_refer_text,
-            voiceWavUrl: a.voice_wav_url,
+            asrText: a.asrText,
+            voiceWavUrl: a.voiceWavUrl,
         }))
         : undefined;
-    return { quotedText, quotedAttachments };
+    return {
+        ...(extracted.combinedText ? { quotedText: extracted.combinedText } : {}),
+        ...(quotedAttachments ? { quotedAttachments } : {}),
+    };
 }
 export async function bootstrapGateway(options) {
     const { ctx, config, runtime, logger } = options;
@@ -148,7 +148,7 @@ export async function bootstrapGateway(options) {
         },
     });
     const batcher = new InboundBatcher({
-        debounceMs: 450,
+        resolveTiming: () => runtime.state.settings.chat,
         maxQueue: config.maxQueue,
         logger,
         onBatch: async (batch) => {
@@ -161,6 +161,8 @@ export async function bootstrapGateway(options) {
                 outbound,
                 history,
                 sendQuickReply: sendReplyText,
+                resolveApiGateway: () => activeBot?.api,
+                takePendingPrefix: (key, predicate) => batcher.takePendingPrefix(key, predicate),
                 logger,
             });
         },

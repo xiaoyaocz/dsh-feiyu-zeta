@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { zipStore } from '../../vendor/dsh-meme/zip.js';
 import { processInboundFileAttachment } from './file-reader.ts';
-import { summarizeForwardedRaw } from './forwarded.ts';
+import {
+  extractAllMsgElements,
+  extractInlineAttachmentsFromText,
+  parseMultiMsgTextOrXml,
+  rewriteInlineAttachmentUrls,
+  summarizeForwardedRaw,
+  tryParseNestedForwardBytes,
+} from './forwarded.ts';
 import { OutboundBuffer, splitBubbles } from './outbound-buffer.ts';
 import { transcribeInboundVoice } from './voice-asr.ts';
 
@@ -122,5 +129,122 @@ describe('qq/multimodal', () => {
     const buf = new OutboundBuffer();
     buf.push('第一句|||第二句');
     expect(buf.drain(true)).toEqual(['第一句', '第二句']);
+  });
+
+  it('extracts inline QQ forward attachment URLs from serialized msg_elements text and rewrites URLs', () => {
+    const realWorldQuote = [
+      '=== 消息 1 ===',
+      '[消息内容] [群聊的聊天记录]',
+      '[消息类型] 引用消息',
+      '[关联消息]',
+      '--- 第1条 ---',
+      '[发送者] QQ用户',
+      '[附件1] 类型:图片 文件名:AEA21EF84677E5F36DF896A148057A5D.jpg 尺寸:1920x1440 大小:243.0KB URL:https://multimedia.nt.qq.com.cn/download?appid=1407&amp;fileid=EhSu9V&amp;rkey=CAESM&amp;spec=0',
+      '--- 第2条 ---',
+      '[发送者] QQ用户',
+      '[消息内容] 还是忍不住给黄鸡送钱了',
+    ].join('\n');
+
+    const extracted = extractAllMsgElements([
+      { msg_idx: 'm1', content: realWorldQuote },
+    ]);
+    expect(extracted.hasUnexpandedNestedForward).toBe(false);
+    expect(extracted.attachments).toHaveLength(1);
+    expect(extracted.attachments[0]).toMatchObject({
+      kind: 'image',
+      contentType: 'image/jpeg',
+      filename: 'AEA21EF84677E5F36DF896A148057A5D.jpg',
+      width: 1920,
+      height: 1440,
+      url: 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhSu9V&rkey=CAESM&spec=0',
+    });
+
+    const rewritten = rewriteInlineAttachmentUrls(
+      realWorldQuote,
+      new Map([[extracted.attachments[0]!.url, '（已下载并加载图片：AEA21EF84677E5F36DF896A148057A5D.jpg）']]),
+    );
+    expect(rewritten).not.toContain('URL:https://multimedia.nt.qq.com.cn');
+    expect(rewritten).toContain('（已下载并加载图片：AEA21EF84677E5F36DF896A148057A5D.jpg）');
+  });
+
+  it('handles multi-element msgElements, multi-layer nested forwards, and unexpanded placeholders', () => {
+    const multiLayer = extractAllMsgElements([
+      {
+        msg_idx: 'm1',
+        content: [
+          '[消息内容] [群聊的聊天记录]',
+          '[关联消息]',
+          '--- 第1条 ---',
+          '[附件1] 类型:图片 文件名:layer1.png URL:https://multimedia.nt.qq.com.cn/download?fileid=L1',
+          '--- 第2条 ---',
+          '  [消息内容] [群聊的聊天记录]',
+          '  [关联消息]',
+          '  --- 第1条 ---',
+          '  [附件1] 类型:图片 文件名:layer2.jpg URL:https://multimedia.nt.qq.com.cn/download?fileid=L2',
+        ].join('\n'),
+      },
+      {
+        msg_idx: 'm2',
+        content: '第二段引用补充',
+        attachments: [
+          { content_type: 'image/webp', filename: 'layer1b.webp', url: 'https://gchat.qpic.cn/layer1b.webp' },
+        ],
+        sub_elements: [
+          {
+            content: '[第三层消息]',
+            sub_elements: [
+              {
+                attachments: [{ content_type: 'image/gif', filename: 'deep3.gif', url: 'https://multimedia.nt.qq.com.cn/download?fileid=DEEP3' }],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    expect(multiLayer.combinedText).toContain('第二段引用补充');
+    expect(multiLayer.combinedText).toContain('[第三层消息]');
+    expect(multiLayer.attachments.map((a) => a.filename)).toEqual([
+      'layer1.png',
+      'layer2.jpg',
+      'layer1b.webp',
+      'deep3.gif',
+    ]);
+    expect(multiLayer.hasUnexpandedNestedForward).toBe(false);
+
+    const unexpanded = extractInlineAttachmentsFromText([
+      '--- 第1条 ---',
+      '[发送者] 群友A',
+      '[消息内容] [群聊的聊天记录]',
+      '--- 第2条 ---',
+      '[发送者] 群友B',
+      '[消息内容] 我看看',
+    ].join('\n'));
+    expect(unexpanded.hasUnexpandedNestedForward).toBe(true);
+  });
+
+  it('parses QQ Ark com.tencent.multimsg JSON and MultiMsg XML payloads', () => {
+    const arkPayload = JSON.stringify({
+      app: 'com.tencent.multimsg',
+      meta: {
+        detail: {
+          source: '群聊的聊天记录',
+          resid: 'resid-abc-123',
+          news: [{ text: '张三: 今天去吃火锅吗' }, { text: '李四: [聊天记录]' }],
+        },
+      },
+    });
+    const parsedArk = parseMultiMsgTextOrXml(arkPayload);
+    expect(parsedArk?.forwardId).toBe('resid-abc-123');
+    expect(parsedArk?.textSummary).toContain('张三: 今天去吃火锅吗');
+    expect(parsedArk?.hasUnexpandedNestedForward).toBe(true);
+
+    const xmlBytes = Buffer.from(
+      '<msg serviceID="35" m_resid="xml-res-999"><item><title>聊天记录</title><title>小王: [图片]</title></item></msg>',
+      'utf8',
+    );
+    const parsedXml = tryParseNestedForwardBytes(xmlBytes, 'forward.xml', 'application/xml');
+    expect(parsedXml?.forwardId).toBe('xml-res-999');
+    expect(parsedXml?.textSummary).toContain('小王: [图片]');
   });
 });

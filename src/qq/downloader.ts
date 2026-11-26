@@ -91,7 +91,7 @@ export function isQqCdnUrl(rawUrl: string): boolean {
 }
 
 export function normalizeDownloadUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  const trimmed = rawUrl.trim().replaceAll('&amp;', '&');
   if (trimmed.startsWith('//')) return `https:${trimmed}`;
   return trimmed;
 }

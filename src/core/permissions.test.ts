@@ -17,6 +17,28 @@ describe('core/permissions', () => {
     expect(batches[2]).toHaveLength(1);
   });
 
+  it('merges mixed admin and ordinary group bursts when mergeMixed is true and downgrades authority safely', () => {
+    const msgs = [
+      { senderId: 'u1', messageId: 'm1', text: 'hi' },
+      { senderId: 'admin_1', messageId: 'm2', text: 'lol' },
+      { senderId: 'u2', messageId: 'm3', text: 'yo' },
+    ];
+    const batches = splitRequestBatches(
+      msgs,
+      (m) => m.senderId,
+      (id) => id === 'admin_1',
+      { mergeMixed: true },
+    );
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(3);
+
+    const mixedAuth = requestAuthority('app', batches[0]!, ['admin_1']);
+    expect(mixedAuth.administrator).toBe(false);
+
+    const soloAdminAuth = requestAuthority('app', [msgs[1]!], ['admin_1']);
+    expect(soloAdminAuth.administrator).toBe(true);
+  });
+
   it('enforces chat_skip silence, ordinary vs admin privileges, and autonomous life boundaries', () => {
     const ordinaryAuth = requestAuthority('app', [{ senderId: 'user1', messageId: 'm1', text: 'hi' }], ['admin1']);
     const adminAuth = requestAuthority('app', [{ senderId: 'admin1', messageId: 'm2', text: 'cmd' }], ['admin1']);
