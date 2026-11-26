@@ -1048,10 +1048,6 @@ export class CompanionRuntime {
         if (life.contactDay === dayInZone(cfg.timeZone) && life.contactCount >= cfg.dailyContactLimit) {
             throw new Error('今日自主联系次数已达上限');
         }
-        const lastContactedAt = life.contacts[parsed.canonicalTarget] ?? 0;
-        if (Date.now() - lastContactedAt < cfg.contactCooldownMinutes * 60_000) {
-            throw new Error('该目标还在联系冷却期');
-        }
         return {
             key: qqConversationKey(this.appId, parsed.scope, parsed.peerId),
             appId: this.appId,

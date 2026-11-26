@@ -492,9 +492,12 @@ describe('modules/life', () => {
       await harness.state.observeConversation({ appId: 'app-1', scope: 'group', peerId: 'group-1', title: '群聊 · 小群', active: true });
 
       await harness.runtime.sendText(liveAgent, '报个小故障：刚才生图没返回', 'c2c:friend-1', new AbortController().signal);
+      // Immediate second send to the same target must succeed (no contact cooldown)
+      await harness.runtime.sendText(liveAgent, '补充一句：已经记下来啦', 'c2c:friend-1', new AbortController().signal);
       const pendingC2c = harness.memory.listPendingProactiveMessages('qq:app-1:c2c:friend-1');
-      expect(pendingC2c).toHaveLength(1);
+      expect(pendingC2c).toHaveLength(2);
       expect(pendingC2c[0]!.content).toBe('报个小故障：刚才生图没返回');
+      expect(pendingC2c[1]!.content).toBe('补充一句：已经记下来啦');
       expect(pendingC2c[0]!.sourceKind).toBe('life');
 
       const sampleImg = join(harness.dataDir, 'dress.png');
@@ -508,8 +511,8 @@ describe('modules/life', () => {
       expect(pendingGroup).toHaveLength(1);
       expect(pendingGroup[0]!.mediaKind).toBe('image');
       expect(pendingGroup[0]!.content).toBe('[发送了自己生成的图片：小蓝鲸裙稿]');
-      expect(sentProactive).toHaveLength(2);
-      expect(harness.memory.stats().pendingTurns).toBe(4);
+      expect(sentProactive).toHaveLength(3);
+      expect(harness.memory.stats().pendingTurns).toBe(6);
     } finally {
       harness.memory.close();
     }

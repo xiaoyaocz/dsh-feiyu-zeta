@@ -1211,7 +1211,7 @@ export function CompanionPanel() {
       }),
       h(SwitchControl, {
         title: '允许主动给 QQ 好友/群发消息',
-        description: '受限于下方的可联系对象、每日次数上限、冷却时间与安静时段',
+        description: '受限于下方的可联系对象、每日次数上限与安静时段',
         checked: data.settings.life.allowContact,
         onChange: (checked) => void patchSettings({ life: { allowContact: checked } }),
       }),
