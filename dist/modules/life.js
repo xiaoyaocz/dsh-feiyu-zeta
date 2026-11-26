@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { ensureSessionPermissionMode } from "../core/session-permissions.js";
+import { registerJsonTool } from "../shared/tool-output.js";
 function readAgentEvents(agent) {
     return agent.session.snapshotEvents?.() ?? agent.session.events ?? [];
 }
@@ -74,10 +75,7 @@ export class LifeCoordinator {
         };
     }
     registerTools() {
-        const tools = this.options.ctx.get('tools');
-        if (!tools)
-            return;
-        tools.register({
+        registerJsonTool(this.options.ctx, {
             name: 'life_update',
             description: '记录这轮自主生活真实做了什么、心里在想什么，供下次醒来延续。',
             parameters: {
@@ -88,10 +86,6 @@ export class LifeCoordinator {
                     mood: { type: 'string', description: '可选：顺手更新心情' },
                 },
                 required: ['summary'],
-            },
-            output: {
-                schema: { type: 'object' },
-                render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
             },
             execute: async (args) => {
                 const life = await this.options.runtime.state.updateLife((cur) => ({
@@ -105,7 +99,7 @@ export class LifeCoordinator {
                 return { ok: true, life };
             },
         });
-        tools.register({
+        registerJsonTool(this.options.ctx, {
             name: 'life_plan_next',
             description: '在自主生活回合结束时决定下次什么时候醒来继续活动（或 rest=true 先休息，等待配置节奏再醒）。',
             parameters: {
@@ -115,10 +109,6 @@ export class LifeCoordinator {
                     reason: { type: 'string', description: '下次醒来想继续做什么' },
                     rest: { type: 'boolean', description: 'true 表示暂不指定特别安排，按默认节奏休息' },
                 },
-            },
-            output: {
-                schema: { type: 'object' },
-                render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
             },
             execute: async (args) => {
                 const cfg = this.options.runtime.state.settings.life;

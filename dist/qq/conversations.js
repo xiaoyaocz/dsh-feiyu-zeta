@@ -1,8 +1,6 @@
+import { registerJsonTool } from "../shared/tool-output.js";
 export function registerConversationTools(runtime, getManager) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'qq_conversations',
         description: '自动列出全部聊过天的 QQ 私聊好友、群聊以及群内成员（group:<群ID>@<成员ID>，可在群里 @ 指定人）。',
         parameters: {
@@ -10,10 +8,6 @@ export function registerConversationTools(runtime, getManager) {
             properties: {
                 target: { type: 'string', description: '可选：过滤包含关键字的会话或群成员名称' },
             },
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             const list = runtime.contactTargets(exec.agent);
@@ -27,7 +21,7 @@ export function registerConversationTools(runtime, getManager) {
             };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'qq_read_chat',
         description: '读取指定 QQ 私聊或群聊最近的记忆片段与对话摘录（用于回忆他人在其它聊天说过什么）。',
         parameters: {
@@ -38,10 +32,6 @@ export function registerConversationTools(runtime, getManager) {
             },
             required: ['target'],
         },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-        },
         execute: async (args, exec) => {
             const readable = runtime.readableConversation(exec.agent, args.target);
             const limit = Math.max(1, Math.min(20, Math.floor(args.limit ?? 8)));
@@ -49,16 +39,17 @@ export function registerConversationTools(runtime, getManager) {
             const recentProactive = runtime.memory.listRecentProactiveMessages(readable.key, limit);
             const manager = getManager();
             const markdown = readable.sessionId && manager ? manager.exportMarkdown(readable.scope, readable.peerId) : '';
+            const title = readable.alias || readable.title;
             return {
                 target: readable.target,
-                title: readable.alias || readable.title,
+                ...(title ? { title } : {}),
                 episodes,
                 ...(recentProactive.length ? { recentProactive } : {}),
-                recentSessionExcerpt: markdown ? markdown.slice(-4000) : undefined,
+                ...(markdown ? { recentSessionExcerpt: markdown.slice(-4000) } : {}),
             };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'qq_send',
         description: '主动向指定 QQ 私聊或群聊发送文字消息（支持在群里通过 target="group:<群ID>@<成员ID>" 或 mentionOpenId @ 指定成员；平时直接回复当前聊天即可）。',
         parameters: {
@@ -69,10 +60,6 @@ export function registerConversationTools(runtime, getManager) {
                 mentionOpenId: { type: 'string', description: '可选：发往群聊时要 @ 的群成员 member_openid（效果同 target 写 group:<群ID>@<成员ID>）' },
             },
             required: ['text'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             return runtime.sendText(exec.agent, args.text, args.target, exec.signal, { mentionOpenId: args.mentionOpenId });

@@ -1,5 +1,6 @@
 import { readdir, stat, unlink } from 'node:fs/promises';
 import { extname, join } from 'node:path';
+import { registerJsonTool } from "../shared/tool-output.js";
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
 const VOICE_EXTS = new Set(['.silk', '.slk', '.amr', '.wav', '.mp3', '.ogg']);
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.avi', '.mkv']);
@@ -49,10 +50,7 @@ export async function sendMediaFile(options) {
     }
 }
 export function registerSendFileTool(runtime) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'qq_send_file',
         description: '向 QQ 对话发送本地图片、语音、视频或文件（图片和文件发给对方时请优先使用此工具）。',
         parameters: {
@@ -63,12 +61,6 @@ export function registerSendFileTool(runtime) {
                 reason: { type: 'string', description: '可选：说明为什么发送这个文件' },
             },
             required: ['path'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [
-                { type: 'text', text: JSON.stringify(value) },
-            ],
         },
         execute: async (args, exec) => {
             const res = await runtime.sendFile(exec.agent, args.path, args.target, exec.signal);

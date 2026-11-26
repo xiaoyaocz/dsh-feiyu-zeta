@@ -1,14 +1,6 @@
+import { registerJsonTool } from "../shared/tool-output.js";
 function registerTool(runtime, def) {
-    const tools = runtime.ctx.get('tools');
-    tools.register({
-        ...def,
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [
-                { type: 'text', text: JSON.stringify(value) },
-            ],
-        },
-    });
+    registerJsonTool(runtime.ctx, def);
 }
 export function registerIdentityTools(runtime) {
     registerTool(runtime, {

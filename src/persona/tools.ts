@@ -1,9 +1,5 @@
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { CompanionRuntime } from '../core/runtime.ts';
-
-interface ToolsRegistryLike {
-  register(definition: unknown): unknown;
-}
+import { registerJsonTool } from '../shared/tool-output.ts';
 
 function registerTool<TArgs>(
   runtime: CompanionRuntime,
@@ -14,16 +10,7 @@ function registerTool<TArgs>(
     execute: (args: TArgs, exec: { agent: unknown; signal: AbortSignal }) => unknown | Promise<unknown>;
   },
 ): void {
-  const tools = runtime.ctx.get('tools') as ToolsRegistryLike;
-  tools.register({
-    ...def,
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [
-        { type: 'text', text: JSON.stringify(value) },
-      ],
-    },
-  });
+  registerJsonTool(runtime.ctx, def);
 }
 
 export function registerIdentityTools(runtime: CompanionRuntime): void {

@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { CompanionRuntime } from '../core/runtime.ts';
 import { spaceDirectory } from '../core/state.ts';
 import { isBlockedIp } from '../qq/downloader.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 
 export type BrowserBackend = 'cloudflare' | 'playwright' | 'http-fetch';
 
@@ -403,10 +403,8 @@ export async function executeBrowserRun(options: {
 
 export function registerBrowserTools(runtime: CompanionRuntime): void {
   const screenshotDir = join(runtime.dataDir, 'browser', 'screenshots', spaceDirectory('self:companion'));
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
 
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'browser_run',
     description: '打开并读取网页内容（markdown / content / screenshot）；已配置 Cloudflare Browser Rendering 时优先云端渲染，否则自动降级到本地无头浏览器或直接网页抓取。',
     parameters: {
@@ -417,10 +415,6 @@ export function registerBrowserTools(runtime: CompanionRuntime): void {
         waitMs: { type: 'number', description: '可选：页面加载等待时间 (ms)' },
       },
       required: ['url'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: async (
       args: { url: string; mode?: 'markdown' | 'content' | 'screenshot'; waitMs?: number },
@@ -440,14 +434,10 @@ export function registerBrowserTools(runtime: CompanionRuntime): void {
     },
   });
 
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'browser_close',
     description: '结束当前无状态云端浏览会话（单次无状态调用，调用即可确认释放）。',
     parameters: { type: 'object', properties: {} },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
-    },
     execute: () => ({ ok: true, closed: true }),
   });
 }

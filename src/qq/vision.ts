@@ -6,6 +6,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import { BlockAssembler, createUserMessage, type ContentBlock, type ImageBlock } from '@deepseek-ai/dsh-llm';
 import type { VisionConfig } from '../config.ts';
 import type { CompanionRuntime } from '../core/runtime.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 import type { Logger } from '../types.ts';
 import {
   asSaveableImageType,
@@ -207,9 +208,7 @@ export function registerVisionTool(
   getVisionConfig: () => VisionConfig,
   resolveVisionRoute?: (explicit?: { provider?: string; model?: string }) => Promise<{ provider: string; model: string } | undefined>,
 ): void {
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'inspect_image',
     description: '当消息里的图片需要更细致地阅读细节、或当前对话模型不支持直接看图时，用辅助视觉模型查看本地图片或图片 URL 内容。',
     parameters: {
@@ -219,10 +218,6 @@ export function registerVisionTool(
         prompt: { type: 'string', description: '可选：希望重点看什么问题' },
       },
       required: ['path'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: async (args: { path: string; prompt?: string }, exec: { agent: unknown; signal: AbortSignal }) => {
       return describeImageWithVision({

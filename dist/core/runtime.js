@@ -5,6 +5,7 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { credentialRef } from '@deepseek-ai/dsh-credentials';
 import { attachCompanionPrompt } from "../persona/prompt-builder.js";
+import { toLosslessJson } from "../shared/tool-output.js";
 import { PLUGIN_ROOT, resolveDshHome, withinPath } from "../shared/utils.js";
 import { DelegationRegistry } from "./delegation.js";
 import { requestAuthority, toolDenial } from "./permissions.js";
@@ -1317,7 +1318,7 @@ export class CompanionRuntime {
                         const signal = AbortSignal.any([exec.signal, op.signal]);
                         const value = await this.taskFiles.execute(exec.agent, exec.name, exec.arguments, signal);
                         signal.throwIfAborted();
-                        return { isError: false, value, content: [] };
+                        return { isError: false, value: toLosslessJson(value), content: [] };
                     }
                     finally {
                         finish?.();

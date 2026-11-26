@@ -1,3 +1,4 @@
+import { registerJsonTool } from "../shared/tool-output.js";
 import { OutboundBuffer } from "./outbound-buffer.js";
 import { chunkMarkdownText } from "./reply-control.js";
 function delay(ms, signal) {
@@ -26,10 +27,7 @@ function extractTextBlocks(content) {
         .trim();
 }
 export function registerChatSkipTool(runtime) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'chat_skip',
         description: '在群聊中觉得当前消息不需要回复时，调用此工具保持沉默（调用后本轮不再发送任何文字或媒体）。',
         parameters: {
@@ -37,10 +35,6 @@ export function registerChatSkipTool(runtime) {
             properties: {
                 reason: { type: 'string', description: '可选：简单说明为什么不插话' },
             },
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: (_args, exec) => {
             return runtime.skipGroupTurn(exec.agent);

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import type { Context } from '@deepseek-ai/cordis';
-import { createUserMessage, ReasoningEffortId, type ContentBlock } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type { CompanionRuntime } from '../core/runtime.ts';
 import { ensureSessionPermissionMode, type SessionPermissionMode } from '../core/session-permissions.ts';
 import type { DshAgent, DshAgentHandle, SessionEventLike } from '../core/session-types.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 import type { Logger } from '../types.ts';
 
 function readAgentEvents(agent: DshAgent): readonly SessionEventLike[] {
@@ -100,10 +101,7 @@ export class LifeCoordinator {
   }
 
   registerTools(): void {
-    const tools = this.options.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-    if (!tools) return;
-
-    tools.register({
+    registerJsonTool(this.options.ctx, {
       name: 'life_update',
       description: '记录这轮自主生活真实做了什么、心里在想什么，供下次醒来延续。',
       parameters: {
@@ -114,10 +112,6 @@ export class LifeCoordinator {
           mood: { type: 'string', description: '可选：顺手更新心情' },
         },
         required: ['summary'],
-      },
-      output: {
-        schema: { type: 'object' },
-        render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
       },
       execute: async (args: { focus?: string; summary: string; mood?: string }) => {
         const life = await this.options.runtime.state.updateLife((cur) => ({
@@ -132,7 +126,7 @@ export class LifeCoordinator {
       },
     });
 
-    tools.register({
+    registerJsonTool(this.options.ctx, {
       name: 'life_plan_next',
       description: '在自主生活回合结束时决定下次什么时候醒来继续活动（或 rest=true 先休息，等待配置节奏再醒）。',
       parameters: {
@@ -142,10 +136,6 @@ export class LifeCoordinator {
           reason: { type: 'string', description: '下次醒来想继续做什么' },
           rest: { type: 'boolean', description: 'true 表示暂不指定特别安排，按默认节奏休息' },
         },
-      },
-      output: {
-        schema: { type: 'object' },
-        render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
       },
       execute: async (args: { afterMinutes?: number; reason?: string; rest?: boolean }) => {
         const cfg = this.options.runtime.state.settings.life;

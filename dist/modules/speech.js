@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { registerJsonTool } from "../shared/tool-output.js";
 const MIMO_CHAT_COMPLETIONS_URL = 'https://api.xiaomimimo.com/v1/chat/completions';
 const MINIMAX_T2A_URL = 'https://api.minimax.cn/v1/t2a_v2';
 export const MIMO_TTS_MODELS = ['mimo-v2.5-tts', 'mimo-v2-tts'];
@@ -258,17 +259,10 @@ export async function synthesizeSpeechToFile(options) {
     };
 }
 export function registerSpeechTools(runtime) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'voice_list',
         description: '查看当前语音配置与可用预设声线。',
         parameters: { type: 'object', properties: {} },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-        },
         execute: () => {
             const s = runtime.state.speech;
             return {
@@ -279,7 +273,7 @@ export function registerSpeechTools(runtime) {
             };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'voice_speak',
         description: '把一句话合成语音消息（默认按当前设定声线生成；send=true 时直接发到 QQ）。',
         parameters: {
@@ -292,10 +286,6 @@ export function registerSpeechTools(runtime) {
                 voice: { type: 'string', description: '可选：覆盖预设音色 id' },
             },
             required: ['text'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             const speech = runtime.state.speech;
@@ -326,7 +316,7 @@ export function registerSpeechTools(runtime) {
             return { ok: true, ...synth, sent: true, delivery: sent };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'voice_send',
         description: '把已生成的本地语音文件发往当前或指定 QQ 会话。',
         parameters: {
@@ -336,10 +326,6 @@ export function registerSpeechTools(runtime) {
                 target: { type: 'string', description: '可选：目标会话 (c2c:<id> 或 group:<id>)' },
             },
             required: ['path'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             return runtime.sendFile(exec.agent, args.path, args.target, exec.signal);

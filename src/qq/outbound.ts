@@ -1,10 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { QQBot, StreamSession } from '@tencent-connect/qqbot-nodejs';
 import type { ImQQBotConfig } from '../config.ts';
 import type { CompanionRuntime } from '../core/runtime.ts';
 import type { SessionManager } from '../core/session-manager.ts';
 import type { SessionEventLike } from '../core/session-types.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 import type { Logger, ReplyTarget } from '../types.ts';
 import { OutboundBuffer } from './outbound-buffer.ts';
 import { chunkMarkdownText, type ReplyLimiter, type TargetCache } from './reply-control.ts';
@@ -35,9 +35,7 @@ function extractTextBlocks(content: unknown): string {
 }
 
 export function registerChatSkipTool(runtime: CompanionRuntime): void {
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'chat_skip',
     description: '在群聊中觉得当前消息不需要回复时，调用此工具保持沉默（调用后本轮不再发送任何文字或媒体）。',
     parameters: {
@@ -45,10 +43,6 @@ export function registerChatSkipTool(runtime: CompanionRuntime): void {
       properties: {
         reason: { type: 'string', description: '可选：简单说明为什么不插话' },
       },
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: (_args: { reason?: string }, exec: { agent: unknown }) => {
       return runtime.skipGroupTurn(exec.agent);

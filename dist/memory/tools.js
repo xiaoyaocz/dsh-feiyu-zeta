@@ -1,14 +1,6 @@
+import { registerJsonTool as registerCompanionJsonTool } from "../shared/tool-output.js";
 function registerJsonTool(ctx, def) {
-    const tools = ctx.get('tools');
-    tools.register({
-        ...def,
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [
-                { type: 'text', text: JSON.stringify(value) },
-            ],
-        },
-    });
+    registerCompanionJsonTool(ctx, def);
 }
 export function registerMemoryTools(runtime) {
     const { ctx, engine } = runtime;

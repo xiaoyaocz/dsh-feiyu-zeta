@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { CompanionRuntime } from '../core/runtime.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 
 export interface DeploymentRecord {
   id: string;
@@ -159,17 +159,10 @@ export class DeploymentManager {
 }
 
 export function registerDeploymentTools(runtime: CompanionRuntime, manager: DeploymentManager): void {
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'deploy_status',
     description: '查看当前有效的临时网页部署列表与 Cloudflare 部署配置状态。',
     parameters: { type: 'object', properties: {} },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
-    },
     execute: async () => {
       const dep = runtime.state.settings.deployments;
       const br = runtime.state.settings.browser;
@@ -182,7 +175,7 @@ export function registerDeploymentTools(runtime: CompanionRuntime, manager: Depl
     },
   });
 
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'deploy_page',
     description: '将一段完整 HTML 页面临时发布到可公开访问的短链接，方便直接发给对方点开预览。',
     parameters: {
@@ -193,10 +186,6 @@ export function registerDeploymentTools(runtime: CompanionRuntime, manager: Depl
         ttlMinutes: { type: 'number', description: '保留分钟数，默认取配置值' },
       },
       required: ['html'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: async (args: { title?: string; html: string; ttlMinutes?: number }, exec: { signal: AbortSignal }) => {
       runtime.requireWritable();
@@ -219,7 +208,7 @@ export function registerDeploymentTools(runtime: CompanionRuntime, manager: Depl
     },
   });
 
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'deploy_delete',
     description: '下线并删除指定 ID 的临时网页部署。',
     parameters: {
@@ -228,10 +217,6 @@ export function registerDeploymentTools(runtime: CompanionRuntime, manager: Depl
         id: { type: 'string' },
       },
       required: ['id'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: async (args: { id: string }) => {
       runtime.requireWritable();

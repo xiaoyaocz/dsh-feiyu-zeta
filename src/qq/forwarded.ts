@@ -1,5 +1,6 @@
 import { extname, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
+import { registerJsonTool } from '../shared/tool-output.ts';
 import type { Logger } from '../types.ts';
 import { isQqCdnUrl, normalizeDownloadUrl } from './downloader.ts';
 
@@ -854,9 +855,7 @@ export interface ForwardToolHost {
 }
 
 export function registerForwardTool(host: ForwardToolHost): void {
-  const tools = host.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-  tools.register({
+  registerJsonTool(host.ctx, {
     name: 'qq_read_forward',
     description: '读取 QQ 合并转发消息的详细内容（仅在消息包含转发记录 ID 时使用）',
     parameters: {
@@ -867,10 +866,6 @@ export function registerForwardTool(host: ForwardToolHost): void {
         targetId: { type: 'string', description: '好友或群 OpenID' },
       },
       required: ['forwardId'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: async (args: { forwardId: string; scope?: 'c2c' | 'group'; targetId?: string }) => {
       const api = host.resolveApiGateway();

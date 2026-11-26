@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
+import { registerJsonTool } from "../shared/tool-output.js";
 import { sniffImageMediaType } from "../qq/downloader.js";
 export class PersonaPhotoStore {
     dir;
@@ -81,19 +82,12 @@ export function registerPersonaPhotoTool(runtime, store) {
         const info = store.get();
         return info ? { filePath: info.filePath, description: info.description } : undefined;
     };
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'persona_photo_get',
         description: '获取自己当前的形象设定参考图路径与外观描述。',
         parameters: {
             type: 'object',
             properties: {},
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: () => {
             const current = store.get();

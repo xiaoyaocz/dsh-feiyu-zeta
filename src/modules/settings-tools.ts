@@ -1,22 +1,15 @@
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { CompanionRuntime } from '../core/runtime.ts';
 import { SENSITIVE_SETTINGS_NOTICE, applySettingsPatch } from '../shared/settings-patch.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 
 export function registerSettingsTools(
   runtime: CompanionRuntime,
   onSettingsChanged?: () => Promise<void> | void,
 ): void {
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'settings_get',
     description: '查看当前陪伴设置（自主生活、记忆、语音、人设与权限规则）。',
     parameters: { type: 'object', properties: {} },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
-    },
     execute: async () => {
       const creds = await runtime.credentialStatus();
       return {
@@ -27,7 +20,7 @@ export function registerSettingsTools(
   });
 
   // Protected by SENSITIVE_TOOLS in core/tool-capabilities.ts -> strictly administrator-only
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'zeta_settings_update',
     description: `以自然语言指令直接修改陪伴插件设置（仅配置名单内的管理员可用；${SENSITIVE_SETTINGS_NOTICE}）。`,
     parameters: {
@@ -40,10 +33,6 @@ export function registerSettingsTools(
         expectedRevision: { type: 'number', description: '可选：并发乐观锁版本' },
       },
       required: ['patch'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: async (
       args: { patch: Record<string, unknown>; expectedRevision?: number },

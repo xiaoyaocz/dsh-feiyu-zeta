@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { registerJsonTool } from "../shared/tool-output.js";
 export class DeploymentManager {
     dataDir;
     storePath;
@@ -115,17 +116,10 @@ export class DeploymentManager {
     }
 }
 export function registerDeploymentTools(runtime, manager) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'deploy_status',
         description: '查看当前有效的临时网页部署列表与 Cloudflare 部署配置状态。',
         parameters: { type: 'object', properties: {} },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-        },
         execute: async () => {
             const dep = runtime.state.settings.deployments;
             const br = runtime.state.settings.browser;
@@ -137,7 +131,7 @@ export function registerDeploymentTools(runtime, manager) {
             };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'deploy_page',
         description: '将一段完整 HTML 页面临时发布到可公开访问的短链接，方便直接发给对方点开预览。',
         parameters: {
@@ -148,10 +142,6 @@ export function registerDeploymentTools(runtime, manager) {
                 ttlMinutes: { type: 'number', description: '保留分钟数，默认取配置值' },
             },
             required: ['html'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             runtime.requireWritable();
@@ -173,7 +163,7 @@ export function registerDeploymentTools(runtime, manager) {
             });
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'deploy_delete',
         description: '下线并删除指定 ID 的临时网页部署。',
         parameters: {
@@ -182,10 +172,6 @@ export function registerDeploymentTools(runtime, manager) {
                 id: { type: 'string' },
             },
             required: ['id'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args) => {
             runtime.requireWritable();

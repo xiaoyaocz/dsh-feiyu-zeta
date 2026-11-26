@@ -1,8 +1,8 @@
 import { readdir, stat, unlink } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { MediaConfig } from '../config.ts';
 import type { CompanionRuntime, MediaSenderLike } from '../core/runtime.ts';
+import { registerJsonTool } from '../shared/tool-output.ts';
 import type { Logger, ReplyTarget } from '../types.ts';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
@@ -58,9 +58,7 @@ export async function sendMediaFile(options: {
 }
 
 export function registerSendFileTool(runtime: CompanionRuntime): void {
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'qq_send_file',
     description: '向 QQ 对话发送本地图片、语音、视频或文件（图片和文件发给对方时请优先使用此工具）。',
     parameters: {
@@ -71,12 +69,6 @@ export function registerSendFileTool(runtime: CompanionRuntime): void {
         reason: { type: 'string', description: '可选：说明为什么发送这个文件' },
       },
       required: ['path'],
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [
-        { type: 'text', text: JSON.stringify(value) },
-      ],
     },
     execute: async (args: { path: string; target?: string }, exec: { agent: unknown; signal: AbortSignal }) => {
       const res = await runtime.sendFile(exec.agent, args.path, args.target, exec.signal);

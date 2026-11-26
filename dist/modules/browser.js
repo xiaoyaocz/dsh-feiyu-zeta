@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { spaceDirectory } from "../core/state.js";
 import { isBlockedIp } from "../qq/downloader.js";
+import { registerJsonTool } from "../shared/tool-output.js";
 export function validateBrowseUrl(rawUrl) {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -334,10 +335,7 @@ export async function executeBrowserRun(options) {
 }
 export function registerBrowserTools(runtime) {
     const screenshotDir = join(runtime.dataDir, 'browser', 'screenshots', spaceDirectory('self:companion'));
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'browser_run',
         description: '打开并读取网页内容（markdown / content / screenshot）；已配置 Cloudflare Browser Rendering 时优先云端渲染，否则自动降级到本地无头浏览器或直接网页抓取。',
         parameters: {
@@ -348,10 +346,6 @@ export function registerBrowserTools(runtime) {
                 waitMs: { type: 'number', description: '可选：页面加载等待时间 (ms)' },
             },
             required: ['url'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             const cf = runtime.state.settings.browser;
@@ -367,14 +361,10 @@ export function registerBrowserTools(runtime) {
             });
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'browser_close',
         description: '结束当前无状态云端浏览会话（单次无状态调用，调用即可确认释放）。',
         parameters: { type: 'object', properties: {} },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-        },
         execute: () => ({ ok: true, closed: true }),
     });
 }

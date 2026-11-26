@@ -11,6 +11,7 @@ import type { AccessControlConfig, ImQQBotConfig } from '../config.ts';
 import type { MemoryDistiller } from '../memory/distiller.ts';
 import type { MemoryEngine } from '../memory/engine.ts';
 import { attachCompanionPrompt, type PromptContextInput } from '../persona/prompt-builder.ts';
+import { toLosslessJson } from '../shared/tool-output.ts';
 import { PLUGIN_ROOT, resolveDshHome, withinPath } from '../shared/utils.ts';
 import type { ChatScope, ConversationBinding, ConversationRecord, ModuleHost } from '../types.ts';
 import { DelegationRegistry } from './delegation.ts';
@@ -1507,7 +1508,7 @@ export class CompanionRuntime implements ModuleHost {
                     const signal = AbortSignal.any([exec.signal, op.signal]);
                     const value = await this.taskFiles.execute(exec.agent, exec.name, exec.arguments, signal);
                     signal.throwIfAborted();
-                    return { isError: false as const, value, content: [] };
+                    return { isError: false as const, value: toLosslessJson(value), content: [] };
                   } finally {
                     finish?.();
                   }

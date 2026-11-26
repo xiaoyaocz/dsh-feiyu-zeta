@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spaceDirectory } from "../core/state.js";
 import { fetchBinaryWithSafety, sniffImageMediaType } from "../qq/downloader.js";
+import { registerJsonTool } from "../shared/tool-output.js";
 import { buildImageGenerationRequestBody, } from "../shared/image-models.js";
 function abortableSleep(ms, signal) {
     if (ms <= 0)
@@ -282,17 +283,10 @@ export class ImageManager {
     }
 }
 export function registerImageTools(runtime, manager, personaPhoto) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'image_status',
         description: '查看生图服务当前是否已配置、当前模型和默认参数以及最近生成的图片列表。',
         parameters: { type: 'object', properties: {} },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-        },
         execute: async () => {
             const cred = await runtime.credentialStatus();
             const cfg = runtime.state.settings.images;
@@ -308,7 +302,7 @@ export function registerImageTools(runtime, manager, personaPhoto) {
             };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'image_generate',
         description: '用文字生成图片（支持 selfPortrait=true 基于人设形象图画自拍/自画像）；自动按已配置模型与参数请求并在完成后返回，可选立即发送给对方。',
         parameters: {
@@ -325,10 +319,6 @@ export function registerImageTools(runtime, manager, personaPhoto) {
                 target: { type: 'string', description: '可选：目标会话 (c2c:<id> 或 group:<id>)' },
             },
             required: ['prompt'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             runtime.requireWritable();

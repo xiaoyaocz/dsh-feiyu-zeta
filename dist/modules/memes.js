@@ -4,6 +4,7 @@ import { extname, join, resolve } from 'node:path';
 import { MemesStore, ensurePackAt, moodNames, openIndexWriter, searchRows } from '../../vendor/dsh-meme/memes.js';
 import { safeArchiveName, unzipBounded, zipStore } from '../../vendor/dsh-meme/zip.js';
 import { sniffImageMediaType } from "../qq/downloader.js";
+import { registerJsonTool } from "../shared/tool-output.js";
 import { PLUGIN_ROOT, withinPath } from "../shared/utils.js";
 const VALID_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 function extForMime(mime, fallbackName) {
@@ -225,10 +226,7 @@ export class MemeManager {
     }
 }
 export function registerMemeTools(runtime, manager) {
-    const tools = runtime.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'meme_search',
         description: '搜索内置或学到的表情包（返回表情 id、标签、配文和本地路径）。',
         parameters: {
@@ -238,10 +236,6 @@ export function registerMemeTools(runtime, manager) {
                 tag: { type: 'string', description: '可选：按标签过滤' },
                 limit: { type: 'number', description: '返回条数，默认 6' },
             },
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: (args) => {
             const memes = manager.search(args.query || '', Math.max(1, Math.min(20, args.limit ?? 6)), args.tag);
@@ -256,7 +250,7 @@ export function registerMemeTools(runtime, manager) {
             };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'meme_send',
         description: '发送一张表情包图片给对方（传 meme_search 返回的 id 或文件名）。',
         parameters: {
@@ -266,10 +260,6 @@ export function registerMemeTools(runtime, manager) {
                 target: { type: 'string', description: '可选：目标会话 (c2c:<id> 或 group:<id>)' },
             },
             required: ['id'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             const item = manager.getById(args.id) ?? manager.search(args.id, 1)[0];
@@ -285,7 +275,7 @@ export function registerMemeTools(runtime, manager) {
             return { ok: true, id: item.id, caption: item.caption, ...sent };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'meme_learn',
         description: '把对方发来的好玩图片收藏到共享表情库，以后跨会话也能用。',
         parameters: {
@@ -297,10 +287,6 @@ export function registerMemeTools(runtime, manager) {
                 keywords: { type: 'string', description: '空格分隔的检索关键词' },
             },
             required: ['path'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args, exec) => {
             runtime.requireWritable();
@@ -316,7 +302,7 @@ export function registerMemeTools(runtime, manager) {
             return { ok: true, meme: learned };
         },
     });
-    tools.register({
+    registerJsonTool(runtime.ctx, {
         name: 'meme_update',
         description: '更新共享表情库中某张自藏表情的标签、说明或关键词。',
         parameters: {
@@ -328,10 +314,6 @@ export function registerMemeTools(runtime, manager) {
                 keywords: { type: 'string' },
             },
             required: ['id'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args) => {
             runtime.requireWritable();

@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+import { registerJsonTool as registerCompanionJsonTool } from '../shared/tool-output.ts';
 import type { MemoryEngine, MemoryKind } from './engine.ts';
 
 export interface MemoryToolRuntime {
@@ -16,10 +16,6 @@ export interface MemoryToolRuntime {
   };
 }
 
-interface ToolsRegistryLike {
-  register(definition: unknown): unknown;
-}
-
 function registerJsonTool<TArgs>(
   ctx: Context,
   def: {
@@ -29,16 +25,7 @@ function registerJsonTool<TArgs>(
     execute: (args: TArgs, exec: { agent: unknown; signal: AbortSignal }) => unknown | Promise<unknown>;
   },
 ): void {
-  const tools = ctx.get('tools') as ToolsRegistryLike;
-  tools.register({
-    ...def,
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [
-        { type: 'text', text: JSON.stringify(value) },
-      ],
-    },
-  });
+  registerCompanionJsonTool(ctx, def);
 }
 
 export function registerMemoryTools(runtime: MemoryToolRuntime): void {

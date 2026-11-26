@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+import { registerJsonTool } from '../shared/tool-output.ts';
 import type { CompanionRuntime } from '../core/runtime.ts';
 import { sniffImageMediaType } from '../qq/downloader.ts';
 
@@ -96,19 +96,12 @@ export function registerPersonaPhotoTool(runtime: CompanionRuntime, store: Perso
     return info ? { filePath: info.filePath, description: info.description } : undefined;
   };
 
-  const tools = runtime.ctx.get('tools') as { register(def: unknown): unknown } | undefined;
-  if (!tools) return;
-
-  tools.register({
+  registerJsonTool(runtime.ctx, {
     name: 'persona_photo_get',
     description: '获取自己当前的形象设定参考图路径与外观描述。',
     parameters: {
       type: 'object',
       properties: {},
-    },
-    output: {
-      schema: { type: 'object' },
-      render: (_args: unknown, value: unknown): ContentBlock[] => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: () => {
       const current = store.get();

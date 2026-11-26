@@ -1,4 +1,5 @@
 import { extname, resolve } from 'node:path';
+import { registerJsonTool } from "../shared/tool-output.js";
 import { isQqCdnUrl, normalizeDownloadUrl } from "./downloader.js";
 const FORWARD_TEXT_CAP = 8000;
 const MAX_FORWARD_DEPTH = 8;
@@ -795,10 +796,7 @@ export async function fetchForwardById(api, forwardId, scope, targetId) {
     return undefined;
 }
 export function registerForwardTool(host) {
-    const tools = host.ctx.get('tools');
-    if (!tools)
-        return;
-    tools.register({
+    registerJsonTool(host.ctx, {
         name: 'qq_read_forward',
         description: '读取 QQ 合并转发消息的详细内容（仅在消息包含转发记录 ID 时使用）',
         parameters: {
@@ -809,10 +807,6 @@ export function registerForwardTool(host) {
                 targetId: { type: 'string', description: '好友或群 OpenID' },
             },
             required: ['forwardId'],
-        },
-        output: {
-            schema: { type: 'object' },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         execute: async (args) => {
             const api = host.resolveApiGateway();
