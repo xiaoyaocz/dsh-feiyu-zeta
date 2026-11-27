@@ -9,6 +9,7 @@ export interface QueuedInboundMessage {
   eventId?: string;
   text: string;
   mentionedBot: boolean;
+  mentionedOtherOnly?: boolean;
   attachments: RawAttachment[];
   quotedText?: string;
   quotedAttachments?: QuotedAttachment[];

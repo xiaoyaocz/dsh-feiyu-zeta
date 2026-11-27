@@ -36,7 +36,8 @@ describe('persona/prompt-builder', () => {
     });
 
     expect(groupPrompt).toContain(settings.name);
-    expect(groupPrompt).toContain('【群聊克制原则】');
+    expect(groupPrompt).toContain('【日常小习惯（务必遵循）】');
+    expect(groupPrompt).toContain('按你的「日常小习惯」自行判断');
     expect(groupPrompt).toContain('chat_skip');
     expect(groupPrompt).toContain('多条连续消息');
     expect(groupPrompt).toContain('整体回应一次');
@@ -89,7 +90,7 @@ describe('persona/prompt-builder', () => {
       artifactsDir: '/tmp/artifacts',
       memoryEngine: memory,
     });
-    expect(groupDynamic).toContain('不要因为刚翻篇就主动插嘴');
+    expect(groupDynamic).toContain('不要因为刚翻篇就刻意插嘴');
     expect(groupDynamic).toContain('chat_skip');
 
     memory.close();

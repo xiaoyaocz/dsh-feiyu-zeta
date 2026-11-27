@@ -2647,7 +2647,7 @@ export function CompanionPanel() {
       groupMaxWaitMs: 8000,
       mergeMixedGroupAdmin: true,
       multiBubble: true,
-      groupReplyMode: 'mention_or_name',
+      groupReplyMode: 'smart_all',
       groupMultiBubble: false,
       groupTriggerAliases: [],
     };
@@ -2782,16 +2782,16 @@ export function CompanionPanel() {
               'select',
               {
                 className: 'dfy-select',
-                value: chatCfg.groupReplyMode ?? 'mention_or_name',
+                value: chatCfg.groupReplyMode ?? 'smart_all',
                 onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
                   const mode = e.target.value as 'mention_or_name' | 'mention_only' | 'smart_all';
                   updateChat({ groupReplyMode: mode });
                   void patchSettings({ chat: { groupReplyMode: mode } }, '群聊触发策略已更新');
                 },
               },
-              h('option', { value: 'mention_or_name' }, '@我 / 回复我 / 明确叫名字时响应（推荐）'),
+              h('option', { value: 'smart_all' }, '旁听群聊并按日常小习惯自主判断 chat_skip（默认）'),
+              h('option', { value: 'mention_or_name' }, '仅 @我 / 回复我 / 明确叫名字时才唤醒模型'),
               h('option', { value: 'mention_only' }, '仅 @我 时才触发回复（最安静）'),
-              h('option', { value: 'smart_all' }, '旁听全部群消息并由模型自判 chat_skip'),
             ),
           ),
           h(

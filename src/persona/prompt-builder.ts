@@ -43,7 +43,9 @@ export function buildSystemPromptText(input: PromptContextInput): string {
   }
 
   const s = input.settings;
-  const habitsText = s.habits.length ? `\n平时的小习惯：\n${s.habits.map((h) => `- ${h}`).join('\n')}` : '';
+  const habitsSection = s.habits.length
+    ? ['【日常小习惯（务必遵循）】', ...s.habits.map((h) => `- ${h}`)].join('\n')
+    : '';
 
   const sceneRule = input.isLife
     ? [
@@ -56,10 +58,10 @@ export function buildSystemPromptText(input: PromptContextInput): string {
       ].filter(Boolean).join('\n')
     : input.binding?.scope === 'group'
       ? [
-          '你正在 QQ 群里跟大家一起聊天，你只是群里一个普通又克制的成员，不是客服或主持人。',
-          '【群聊克制原则】只有在消息里明确 @你、直接回复你的话、或明确叫你名字并向你提问/委托时才开口回应；别人之间的聊天、自言自语、泛泛感慨或单纯提到名字但不是对你说话时，直接调用 chat_skip 安静旁观（不要发任何文字）！',
-          '不要主动接无关的话茬，也不要因为刚开启新对话或没人叫你而刻意刷存在感。',
-          '如果同一轮合并收到多条连续消息，把它们当成同一波话整体回应一次即可，不需要回复就直接调用 chat_skip，绝不逐条复读或连发刷屏。',
+          '你正在 QQ 群里跟大家一起聊天，你只是群里一个普通成员，不是客服或主持人。',
+          '每轮收到群消息时，先看清是谁在跟谁说话（是否 @你、是否 @别人、还是群友间闲聊），并严格按你的「日常小习惯」自行判断要不要接话：觉得不该插嘴、跟你无关或不想接，直接调用 chat_skip 安静看完（不要发任何文字）。',
+          '不要因为刚开启新会话或收到消息就强行接话刷存在感；符合你的习惯且确实想接时再自然回应。',
+          '如果同一轮合并收到多条连续消息，把它们当成同一波话整体回应一次即可，不需要回复就直接调用 chat_skip，不要逐条复读。',
           s.chat.multiBubble && s.chat.groupMultiBubble && input.qqConfig?.multiBubble !== false
             ? '需要回复时口语自然简短一点；确实需要分两句时可用 ||| 隔开（群聊最多拆 2 条，避免刷屏）。'
             : '群聊默认只发一条完整简短的消息，不要使用 ||| 连发多条气泡刷屏。',
@@ -90,7 +92,8 @@ export function buildSystemPromptText(input: PromptContextInput): string {
   return [
     `你叫「${s.name}」。`,
     s.persona,
-    `说话风格：${s.speakingStyle}${habitsText}`,
+    `说话风格：${s.speakingStyle}`,
+    ...(habitsSection ? ['', habitsSection] : []),
     '',
     sceneRule,
     '',
@@ -155,7 +158,7 @@ export function buildDynamicContextText(input: PromptContextInput): string {
         if (lines.length) {
           const handoverIntro =
             input.binding.scope === 'group'
-              ? '本群聊刚翻篇前的背景备忘（仅供了解前情；不要因为刚翻篇就主动插嘴，仍严格遵守群聊克制原则，与你无关的话题直接 chat_skip；也不要提及"新开会话""上下文重置""交接备忘"）：'
+              ? '本群聊刚翻篇前的背景备忘（仅供了解前情；不要因为刚翻篇就刻意插嘴，仍按你的「日常小习惯」自行判断是否需要接话，不接话就直接 chat_skip；也不要提及"新开会话""上下文重置""交接备忘"）：'
               : '本聊天刚翻篇前的衔接记忆（自然接着聊，不要主动提及"新开会话""上下文重置""交接备忘"）：';
           parts.push(`${handoverIntro}\n${lines.join('\n')}`);
         }

@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { defaultSettings } from '../core/state.ts';
 import { evaluateGroupTrigger, matchesBotName } from './group-trigger.ts';
 import { GroupHistoryStore } from './history-store.ts';
 import { OutboundBuffer, stripBubbleDelimiters } from './outbound-buffer.ts';
 
 describe('qq/group-trigger & restraint controls', () => {
+  it('defaults to habit-driven smart_all group mode and single-bubble group replies', () => {
+    const defaults = defaultSettings();
+    expect(defaults.chat.groupReplyMode).toBe('smart_all');
+    expect(defaults.chat.groupMultiBubble).toBe(false);
+  });
   it('matches CJK and ASCII bot names/aliases without single-char false positives', () => {
     expect(matchesBotName('大肥鱼你在吗', '大肥鱼')).toBe(true);
     expect(matchesBotName('问一下小鲸鱼怎么看', '大肥鱼', ['小鲸鱼'])).toBe(true);

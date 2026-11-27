@@ -593,8 +593,8 @@ async function processSubBatch(
     if (!anyMentioned && !anyRepliedToBot) {
       lines.push(
         anyNameCall
-          ? '（群聊旁听提示：下面消息没有 @ 你，只是文字里提到了你的名字。请先判断对方是不是真的在跟你说话或问你；如果只是群友闲聊顺口提到你，请直接调用 chat_skip 保持沉默，不要发任何文字。）'
-          : '（群聊旁听提示：下面消息没有 @ 你，也没有明确叫你。除非明确与你直接相关且确实需要你开口，否则请直接调用 chat_skip 保持沉默，不要发任何文字。）',
+          ? '（群聊旁听：本轮没有 @ 你，只是文字里提到了你的名字。请结合上下文和你的「日常小习惯」自行判断是否真的在跟你说话、要不要接话；不需要接话就直接调用 chat_skip 安静看完，不要发任何文字。）'
+          : '（群聊旁听：本轮没有 @ 你，也没有直接回复你。请结合上下文和你的「日常小习惯」自行判断是否需要接话；按习惯不该插嘴或不想接的话题，直接调用 chat_skip 安静看完，不要发任何文字。）',
       );
     }
     if (effectiveItems.length > 1) {
@@ -610,7 +610,7 @@ async function processSubBatch(
     }
     const body = item.text.trim();
     if (scope === 'group') {
-      lines.push(`${who}${item.mentionedBot ? ' (@你)' : ''}: ${body || '(发了一个附件)'}`);
+      lines.push(`${who}${item.mentionedBot ? ' (@你)' : item.mentionedOtherOnly ? ' (@别人)' : ''}: ${body || '(发了一个附件)'}`);
     } else if (body) {
       lines.push(body);
     }

@@ -120,7 +120,7 @@ export function ConfigPanel(props: {
       : null,
     h(SwitchControl, {
       title: '群聊仅在 @大肥鱼 时回复',
-      description: '开启后强制仅 @才响应（仍会静默记录群聊上下文）；关闭后按群聊触发策略（默认仅 @/回复/叫名字时）决定是否开口',
+      description: '开启后强制仅 @ 才响应（仍会静默记录群聊上下文）；关闭后按群聊触发策略（默认由大肥鱼按日常小习惯自主判断是否接话）运行',
       checked: cfg.requireMention,
       onChange: (checked) => setCfg({ ...cfg, requireMention: checked }),
     }),

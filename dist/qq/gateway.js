@@ -327,7 +327,7 @@ export async function bootstrapGateway(options) {
                 const chatCfg = settingsReady ? runtime.state.settings.chat : undefined;
                 const effectiveMode = config.requireMention
                     ? 'mention_only'
-                    : (chatCfg?.groupReplyMode ?? 'mention_or_name');
+                    : (chatCfg?.groupReplyMode ?? 'smart_all');
                 const botName = settingsReady ? runtime.state.identity.name : '小鲸鱼';
                 const refMsgId = msg.raw?.message_reference?.message_id;
                 const refMsgIdx = msg.refMsgIdx;
@@ -361,6 +361,7 @@ export async function bootstrapGateway(options) {
                 msgId: msg.messageId,
                 text,
                 mentionedBot,
+                ...(mentionedOtherOnly ? { mentionedOtherOnly: true } : {}),
                 attachments: mapRawAttachments(msg.attachments),
                 quotedText: quoted.quotedText,
                 quotedAttachments: quoted.quotedAttachments,
