@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BACKUP_FORMAT, inspectEncryptedBackup, openEncryptedBackup, sealEncryptedBackup } from './backup-archive.ts';
 import { MemeManager } from './memes.ts';
 import { PersonaPhotoStore } from './persona-photo.ts';
-import { BUILTIN_VOICE_OPTIONS, synthesizeMimoTts, synthesizeMinimaxTts } from './speech.ts';
+import { BUILTIN_VOICE_OPTIONS, normalizeMinimaxEmotion, synthesizeMimoTts, synthesizeMinimaxTts } from './speech.ts';
 
 const tempDirs: string[] = [];
 
@@ -103,6 +103,39 @@ describe('modules', () => {
         ),
     });
     expect(Buffer.from(mmRes.bytes)).toEqual(fakeMp3);
+
+    expect(normalizeMinimaxEmotion('开心')).toBe('happy');
+    expect(normalizeMinimaxEmotion('温柔')).toBe('calm');
+    expect(normalizeMinimaxEmotion('小声')).toBe('whisper');
+    expect(normalizeMinimaxEmotion('Surprised')).toBe('surprised');
+    expect(normalizeMinimaxEmotion('随便说说看')).toBeUndefined();
+
+    const sentEmotions: Array<string | undefined> = [];
+    const fallbackRes = await synthesizeMinimaxTts({
+      apiKey: 'k2',
+      model: 'speech-2.8-hd',
+      voice: 'qiaopi_mengmei',
+      text: '早上好',
+      speed: 1,
+      emotion: '开心',
+      timeoutMs: 5000,
+      fetchImpl: async (_url, init) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { voice_setting?: { emotion?: string } };
+        sentEmotions.push(parsed.voice_setting?.emotion);
+        if (parsed.voice_setting?.emotion !== undefined) {
+          return new Response(
+            JSON.stringify({ base_resp: { status_code: 2013, status_msg: 'invalid params, emotion not supported' } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ base_resp: { status_code: 0 }, data: { audio: fakeMp3.toString('hex') } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+    expect(sentEmotions).toEqual(['happy', undefined]);
+    expect(Buffer.from(fallbackRes.bytes)).toEqual(fakeMp3);
   });
 
   it('seals, inspects, and opens v2 AES-256-GCM encrypted backup archives', async () => {

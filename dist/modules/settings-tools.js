@@ -30,9 +30,10 @@ export function registerSettingsTools(runtime, onSettingsChanged) {
         },
         execute: async (args, exec) => {
             runtime.requireWritable();
+            const isHost = runtime.isHostAgent(exec.agent);
             const auth = runtime.authorityFor(exec.agent);
-            if (!auth?.administrator || !auth.senderId || !runtime.isAdministrator(auth.senderId)) {
-                throw new Error('只有配置名单内的管理员可以通过聊天修改插件设置');
+            if (!isHost && (!auth?.administrator || !auth.senderId || !runtime.isAdministrator(auth.senderId))) {
+                throw new Error('只有配置名单内的管理员或本地宿主会话可以修改插件设置');
             }
             const next = applySettingsPatch(runtime.state.settings, args.patch);
             await runtime.state.setSettings(next, {

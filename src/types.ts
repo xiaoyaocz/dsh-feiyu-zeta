@@ -84,6 +84,7 @@ export interface ModuleHost {
   readonly dataDir: string;
   bindingFor(agent: unknown): ConversationBinding | undefined;
   isLifeAgent(agent: unknown): boolean;
+  isHostAgent?(agent: unknown): boolean;
   isIdentityActor?(agent: unknown): boolean;
   spaceFor?(agent: unknown): string;
   directoryFor(agent: unknown, kind: 'speech' | 'memes'): Promise<string>;

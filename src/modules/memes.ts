@@ -323,7 +323,12 @@ export function registerMemeTools(runtime: CompanionRuntime, manager: MemeManage
     execute: async (args: { path: string; tag?: string; caption?: string; keywords?: string }, exec: { agent: unknown }) => {
       runtime.requireWritable();
       const allowed = runtime.allowedInputFiles(exec.agent);
-      if (!runtime.authorityFor(exec.agent)?.administrator && !allowed.includes(args.path)) {
+      if (
+        !runtime.isHostAgent(exec.agent) &&
+        !runtime.isLifeAgent(exec.agent) &&
+        !runtime.authorityFor(exec.agent)?.administrator &&
+        !allowed.includes(args.path)
+      ) {
         throw new Error('只能收藏当前对话中收到的图片');
       }
       const learned = await manager.learnFromPath(args.path, {

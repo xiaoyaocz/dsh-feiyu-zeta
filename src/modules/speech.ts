@@ -210,6 +210,36 @@ export async function synthesizeMimoTts(options: {
   };
 }
 
+const MINIMAX_EMOTIONS = new Set([
+  'happy',
+  'sad',
+  'angry',
+  'fearful',
+  'disgusted',
+  'surprised',
+  'calm',
+  'fluent',
+  'whisper',
+  'neutral',
+]);
+
+export function normalizeMinimaxEmotion(raw?: string): string | undefined {
+  const clean = raw?.trim();
+  if (!clean) return undefined;
+  const lower = clean.toLowerCase();
+  if (MINIMAX_EMOTIONS.has(lower)) return lower;
+  if (/开心|高兴|愉快|快乐|兴奋|活泼|元气|轻快|俏皮|欢快|明快|笑/.test(clean)) return 'happy';
+  if (/难过|伤心|委屈|失落|低落|忧伤|哭/.test(clean)) return 'sad';
+  if (/生气|愤怒|恼火|气愤|不满/.test(clean)) return 'angry';
+  if (/害怕|恐惧|紧张|惊恐|慌/.test(clean)) return 'fearful';
+  if (/厌恶|嫌弃|反感/.test(clean)) return 'disgusted';
+  if (/惊讶|震惊|惊喜|吃惊/.test(clean)) return 'surprised';
+  if (/小声|轻声|耳语|悄悄|低语/.test(clean)) return 'whisper';
+  if (/温柔|平静|安静|舒缓|放松|自然|沉稳|平和|温和/.test(clean)) return 'calm';
+  if (/流畅|播报|电台|清晰/.test(clean)) return 'fluent';
+  return undefined;
+}
+
 export async function synthesizeMinimaxTts(options: {
   apiKey: string;
   model: string;
@@ -224,38 +254,51 @@ export async function synthesizeMinimaxTts(options: {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutSignal = AbortSignal.timeout(Math.max(3000, options.timeoutMs));
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+  const normalizedEmotion = normalizeMinimaxEmotion(options.emotion);
 
-  const res = await fetchImpl(MINIMAX_T2A_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${options.apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: options.model || 'speech-2.8-hd',
-      text: options.text,
-      stream: false,
-      voice_setting: {
-        voice_id: options.voice || 'female-shaonv',
-        speed: Math.min(2, Math.max(0.5, options.speed || 1)),
-        vol: 1,
-        pitch: 0,
-        ...(options.emotion?.trim() ? { emotion: options.emotion.trim() } : {}),
+  const run = async (emotion?: string) => {
+    const res = await fetchImpl(MINIMAX_T2A_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${options.apiKey}`,
+        'Content-Type': 'application/json',
       },
-      audio_setting: {
-        sample_rate: 32000,
-        bitrate: 128000,
-        format: 'mp3',
-        channel: 1,
-      },
-    }),
-    signal,
-  });
+      body: JSON.stringify({
+        model: options.model || 'speech-2.8-hd',
+        text: options.text,
+        stream: false,
+        voice_setting: {
+          voice_id: options.voice || 'female-shaonv',
+          speed: Math.min(2, Math.max(0.5, options.speed || 1)),
+          vol: 1,
+          pitch: 0,
+          ...(emotion ? { emotion } : {}),
+        },
+        audio_setting: {
+          sample_rate: 32000,
+          bitrate: 128000,
+          format: 'mp3',
+          channel: 1,
+        },
+      }),
+      signal,
+    });
 
-  const payload = await res.json().catch(() => undefined) as {
-    data?: { audio?: string };
-    base_resp?: { status_code?: number; status_msg?: string };
-  } | undefined;
+    const payload = await res.json().catch(() => undefined) as {
+      data?: { audio?: string };
+      base_resp?: { status_code?: number; status_msg?: string };
+    } | undefined;
+    return { res, payload };
+  };
+
+  let { res, payload } = await run(normalizedEmotion);
+  if (
+    normalizedEmotion &&
+    (!res.ok || (payload?.base_resp?.status_code && payload.base_resp.status_code !== 0)) &&
+    (payload?.base_resp?.status_code === 2013 || /emotion|invalid\s*param/i.test(payload?.base_resp?.status_msg || ''))
+  ) {
+    ({ res, payload } = await run(undefined));
+  }
   if (!res.ok || (payload?.base_resp?.status_code && payload.base_resp.status_code !== 0)) {
     throw new Error(`MiniMax TTS 失败: ${payload?.base_resp?.status_msg || `HTTP ${res.status}`}`);
   }
@@ -357,7 +400,7 @@ export function registerSpeechTools(runtime: CompanionRuntime): void {
         text: { type: 'string', description: '要读出来的口语内容' },
         send: { type: 'boolean', description: '是否立即发出到当前/指定聊天，默认 true' },
         target: { type: 'string', description: '可选：目标会话 (c2c:<id> 或 group:<id>)' },
-        emotion: { type: 'string', description: '可选：语气提示（如开心、温柔、小声）' },
+        emotion: { type: 'string', description: '可选：语气提示（如开心、温柔、小声；MiniMax 会自动映射并在不支持时回退）' },
         voice: { type: 'string', description: '可选：覆盖预设音色 id' },
       },
       required: ['text'],

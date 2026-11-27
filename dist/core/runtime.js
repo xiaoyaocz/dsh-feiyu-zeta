@@ -723,15 +723,52 @@ export class CompanionRuntime {
         const id = agentId(agent);
         return !!id && id === this.state.life.sessionId;
     }
+    isHostAgent(agent) {
+        if (this.unavailable || !agent || typeof agent !== 'object' || this.managementAgents.has(agent))
+            return false;
+        if (this.delegation.has(agent) || this.isLifeAgent(agent) || this.bindingFor(agent))
+            return false;
+        const id = agentId(agent);
+        if (!id)
+            return false;
+        const isOwnedBy = this.ctx.agents?.isOwnedBy;
+        if (typeof isOwnedBy === 'function') {
+            const lifeId = this.state.life.sessionId;
+            const lifeAgent = lifeId ? this.ctx.agents?.get?.(lifeId) : undefined;
+            if (lifeAgent && isOwnedBy(id, lifeAgent))
+                return false;
+            for (const b of this.state.bindings()) {
+                const boundAgent = b.sessionId ? this.ctx.agents?.get?.(b.sessionId) : undefined;
+                if (boundAgent && isOwnedBy(id, boundAgent))
+                    return false;
+            }
+        }
+        return true;
+    }
+    isScheduledAgent(agent, incoming) {
+        if (incoming?.some((m) => m?.source?.kind === 'schedule'))
+            return true;
+        const events = agent?.session?.snapshotEvents?.() ?? agent?.session?.events ?? [];
+        for (const ev of events) {
+            if (ev.type !== 'user/message')
+                continue;
+            const msg = (ev.data?.message ?? ev.message);
+            if (msg?.source?.kind === 'schedule')
+                return true;
+        }
+        return false;
+    }
     isIdentityActor(agent) {
-        if (!agent || typeof agent !== 'object' || this.managementAgents.has(agent))
+        if (this.unavailable || !agent || typeof agent !== 'object' || this.managementAgents.has(agent))
             return false;
         if (this.delegation.has(agent))
             return false;
         if (this.isLifeAgent(agent))
             return this.state.settings.life.enabled;
         const binding = this.bindingFor(agent);
-        return !!binding && binding.appId === this.appId && this.allowsConversation(binding.scope, binding.peerId);
+        if (binding)
+            return binding.appId === this.appId && this.allowsConversation(binding.scope, binding.peerId);
+        return this.isHostAgent(agent);
     }
     managementAgent() {
         const route = {
@@ -751,7 +788,7 @@ export class CompanionRuntime {
                 throw new Error('子任务已失效');
             return this.selfSpace;
         }
-        if (this.isLifeAgent(agent))
+        if (this.isLifeAgent(agent) || this.isHostAgent(agent))
             return this.selfSpace;
         const binding = this.bindingFor(agent);
         if (!binding || binding.appId !== this.appId)
@@ -776,16 +813,27 @@ export class CompanionRuntime {
             };
         }
         const binding = this.bindingFor(agent);
-        if (!binding)
-            throw new Error('当前会话没有可信 QQ 身份');
-        const req = this.requestContext(agent);
-        return {
-            scope: binding.scope,
-            peerId: binding.peerId,
-            conversationKey: binding.key,
-            speakerPersonIds: req?.turnMeta.speakerPersonIds ?? [],
-            sharePrivateAcrossChats,
-        };
+        if (binding) {
+            const req = this.requestContext(agent);
+            return {
+                scope: binding.scope,
+                peerId: binding.peerId,
+                conversationKey: binding.key,
+                speakerPersonIds: req?.turnMeta.speakerPersonIds ?? [],
+                sharePrivateAcrossChats,
+            };
+        }
+        if (this.isHostAgent(agent)) {
+            const sid = agentId(agent);
+            return {
+                scope: 'life',
+                peerId: 'host',
+                conversationKey: sid ? `self:host:${sid}` : 'self:host',
+                speakerPersonIds: [],
+                sharePrivateAcrossChats: true,
+            };
+        }
+        throw new Error('当前会话没有可信 QQ 身份');
     }
     conversations() {
         return this.state
@@ -825,6 +873,9 @@ export class CompanionRuntime {
             if (!cfg.readAllKnown && !cfg.readTargets.includes(cleanTarget)) {
                 throw new Error('此会话不在自主生活的可读取名单中');
             }
+        }
+        else if (this.isHostAgent(agent)) {
+            // Scheduled task and local DSH host sessions may inspect known QQ conversations
         }
         else {
             const binding = this.bindingFor(agent);
@@ -1016,7 +1067,7 @@ export class CompanionRuntime {
                 });
             }
         }
-        const visible = baseRecords.filter((r) => this.isLifeAgent(agent) || cfg.conversations.allowCrossRead || cfg.conversations.allowCrossSend || r.key === current?.key);
+        const visible = baseRecords.filter((r) => this.isHostAgent(agent) || this.isLifeAgent(agent) || cfg.conversations.allowCrossRead || cfg.conversations.allowCrossSend || r.key === current?.key);
         const mentionsByGroup = new Map();
         for (const c of candidates) {
             if (c.kind !== 'group_mention')
@@ -1102,6 +1153,28 @@ export class CompanionRuntime {
             throw new Error('管理界面不能直接发送 QQ 消息');
         }
         const parsed = target !== undefined ? parseContactTarget(target) : undefined;
+        if (this.isHostAgent(agent)) {
+            if (!parsed) {
+                throw new Error('当前定时任务/桌面会话未绑定具体 QQ 聊天，请指定明确的 target（如 c2c:openid、group:openid 或 group:openid@memberOpenId，可先用 qq_conversations 查询）');
+            }
+            if (!this.appId) {
+                throw new Error('QQ 机器人尚未绑定 AppID，请先完成 QQ 机器人配置');
+            }
+            if (!this.allowsConversation(parsed.scope, parsed.peerId)) {
+                throw new Error('该目标已被 QQ 访问策略禁用');
+            }
+            if (this.state.conversations(this.appId).some((r) => r.target === parsed.conversationTarget && !r.active)) {
+                throw new Error('该 QQ 会话已退群或不可接收消息');
+            }
+            return {
+                key: qqConversationKey(this.appId, parsed.scope, parsed.peerId),
+                appId: this.appId,
+                scope: parsed.scope,
+                peerId: parsed.peerId,
+                sessionId: agentId(agent),
+                ...(parsed.mentionOpenId ? { mentionOpenId: parsed.mentionOpenId } : {}),
+            };
+        }
         if (!this.isLifeAgent(agent)) {
             const current = this.bindingFor(agent);
             if (!current || current.appId !== this.appId || !this.allowsConversation(current.scope, current.peerId)) {
@@ -1228,10 +1301,11 @@ export class CompanionRuntime {
     }
     recordProactiveDelivery(agent, route, mediaKind, summary) {
         const isLife = this.isLifeAgent(agent);
+        const isHost = this.isHostAgent(agent);
         const binding = this.bindingFor(agent);
         const isManagement = typeof agent === 'object' && agent !== null && this.managementAgents.has(agent);
         const isCrossChat = !!binding && `${binding.scope}:${binding.peerId}` !== `${route.scope}:${route.peerId}`;
-        if (!isLife && !isCrossChat && !isManagement)
+        if (!isLife && !isCrossChat && !isManagement && !isHost)
             return;
         const cleanSummary = summary.trim().slice(0, 2000);
         if (!cleanSummary)
@@ -1256,7 +1330,7 @@ export class CompanionRuntime {
             peerId: route.peerId,
             speakerPersonIds: [],
             speakerName: this.state.identity.name,
-            userText: isLife ? '(自主生活主动发消息)' : '(跨会话主动发消息)',
+            userText: isLife ? '(自主生活主动发消息)' : isHost ? '(定时任务/桌面会话主动发消息)' : '(跨会话主动发消息)',
             assistantText: cleanSummary,
             mood: this.state.identity.mood,
             occurredAt: rec.sentAt,
@@ -1326,7 +1400,8 @@ export class CompanionRuntime {
             signal.throwIfAborted();
             const real = realpathSync(absolutePath);
             const authority = this.authorityFor(agent);
-            const hasFullAccess = this.isLifeFullAccess(agent) ||
+            const hasFullAccess = this.isHostAgent(agent) ||
+                this.isLifeFullAccess(agent) ||
                 (!!authority?.administrator && !!authority.senderId && this.isAdministrator(authority.senderId));
             if (!hasFullAccess) {
                 const allowedRoots = [
@@ -1498,7 +1573,18 @@ export class CompanionRuntime {
                     this.composeAgent(agent.ctx, agent);
                 await this.waitForMaintenance(payload.signal);
             }
+            else if (this.isHostAgent(agent) &&
+                this.isScheduledAgent(agent, payload.messages)) {
+                ensureSessionPermissionMode(this.ctx, agent, this.state.settings.security.defaultPermissionMode);
+                await this.waitForMaintenance(payload.signal);
+            }
             const decision = await next();
+            if (!this.unavailable &&
+                this.isHostAgent(agent) &&
+                decision.kind === 'enter' &&
+                decision.messages.some((m) => m.source?.kind === 'schedule')) {
+                ensureSessionPermissionMode(this.ctx, agent, this.state.settings.security.defaultPermissionMode);
+            }
             if (!this.unavailable && this.bindingFor(agent) && !this.isLifeAgent(agent) && decision.kind === 'enter') {
                 const req = this.requestContext(agent);
                 const messages = decision.messages.filter((message) => {

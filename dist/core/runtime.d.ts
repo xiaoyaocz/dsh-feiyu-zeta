@@ -219,6 +219,8 @@ export declare class CompanionRuntime implements ModuleHost {
     private denialFor;
     bindingFor(agent: unknown): ConversationBinding | undefined;
     isLifeAgent(agent: unknown): boolean;
+    isHostAgent(agent: unknown): boolean;
+    private isScheduledAgent;
     isIdentityActor(agent: unknown): boolean;
     managementAgent(): object;
     spaceFor(agent: unknown): string;

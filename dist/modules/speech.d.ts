@@ -32,6 +32,7 @@ export declare function synthesizeMimoTts(options: {
     ext: string;
     mime: string;
 }>;
+export declare function normalizeMinimaxEmotion(raw?: string): string | undefined;
 export declare function synthesizeMinimaxTts(options: {
     apiKey: string;
     model: string;
