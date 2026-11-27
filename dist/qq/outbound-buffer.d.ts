@@ -1,3 +1,4 @@
+export declare function stripBubbleDelimiters(text: string): string;
 export declare function splitBubbles(text: string, maxBubbles?: number): string[];
 export declare class OutboundBuffer {
     private readonly items;

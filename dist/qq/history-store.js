@@ -1,3 +1,6 @@
+function normalizeMatchText(text) {
+    return (text ?? '').trim().replace(/\s+/g, ' ');
+}
 export class GroupHistoryStore {
     limit;
     items = new Map();
@@ -20,6 +23,28 @@ export class GroupHistoryStore {
         if (!count || count >= list.length)
             return [...list];
         return list.slice(list.length - count);
+    }
+    isReplyToBot(groupId, opts) {
+        const list = this.items.get(groupId);
+        if (!list?.length)
+            return false;
+        const quoted = normalizeMatchText(opts.quotedText);
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+            const entry = list[i];
+            if (!entry.isBot)
+                continue;
+            if (opts.refMsgId && entry.msgId === opts.refMsgId)
+                return true;
+            if (opts.refMsgIdx && entry.refIdx && entry.refIdx === opts.refMsgIdx)
+                return true;
+            if (quoted.length >= 4) {
+                const content = normalizeMatchText(entry.content);
+                if (content.length >= 4 && (content.includes(quoted) || quoted.includes(content))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
     format(groupId, excludeMsgIds, limit = 8) {
         const recent = this.recent(groupId, limit + 4)

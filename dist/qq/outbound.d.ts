@@ -20,7 +20,7 @@ export declare class OutboundCoordinator {
         limiter: ReplyLimiter;
         targetCache: TargetCache;
         logger?: Logger;
-        onBotReply?: (scope: 'c2c' | 'group', peerId: string, text: string) => void;
+        onBotReply?: (scope: 'c2c' | 'group', peerId: string, text: string, msgId?: string) => void;
     });
     private activeBot;
     start(): void;

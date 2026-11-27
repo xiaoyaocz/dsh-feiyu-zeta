@@ -83,6 +83,9 @@ export const settingsSchema = z.object({
     groupMaxWaitMs: z.number().int().min(500).max(30000).default(8000),
     mergeMixedGroupAdmin: z.boolean().default(true),
     multiBubble: z.boolean().default(true),
+    groupReplyMode: z.enum(['mention_or_name', 'mention_only', 'smart_all']).default('mention_or_name'),
+    groupMultiBubble: z.boolean().default(false),
+    groupTriggerAliases: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
   }).strict().default({
     c2cWaitMs: 1500,
     c2cMaxWaitMs: 5000,
@@ -91,6 +94,9 @@ export const settingsSchema = z.object({
     groupMaxWaitMs: 8000,
     mergeMixedGroupAdmin: true,
     multiBubble: true,
+    groupReplyMode: 'mention_or_name',
+    groupMultiBubble: false,
+    groupTriggerAliases: [],
   }),
   memory: z.object({
     enabled: z.boolean().default(true),
@@ -324,6 +330,7 @@ export const settingsSchema = z.object({
 
 export type CompanionSettings = z.infer<typeof settingsSchema>;
 export type ChatBatchSettings = CompanionSettings['chat'];
+export type GroupReplyMode = CompanionSettings['chat']['groupReplyMode'];
 export type ImageSettings = CompanionSettings['images'];
 export type RotationSettings = CompanionSettings['rotation'];
 export const defaultSettings = (): CompanionSettings =>

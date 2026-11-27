@@ -74,7 +74,7 @@ export class OutboundCoordinator {
       limiter: ReplyLimiter;
       targetCache: TargetCache;
       logger?: Logger;
-      onBotReply?: (scope: 'c2c' | 'group', peerId: string, text: string) => void;
+      onBotReply?: (scope: 'c2c' | 'group', peerId: string, text: string, msgId?: string) => void;
     },
   ) {}
 
@@ -260,11 +260,19 @@ export class OutboundCoordinator {
       return;
     }
 
-    const splitBubblesEnabled = this.options.config.multiBubble && !this.options.config.streaming;
-    const bubbles = state.buffer.drain(splitBubblesEnabled, 5);
+    const chatCfg = this.options.runtime.disposed || this.options.runtime.state.closed
+      ? undefined
+      : this.options.runtime.state.settings.chat;
+    const allowMulti = this.options.config.multiBubble && (chatCfg?.multiBubble ?? true);
+    const splitBubblesEnabled = record.scope === 'group'
+      ? allowMulti && (chatCfg?.groupMultiBubble ?? false)
+      : allowMulti && !this.options.config.streaming;
+    const maxBubbles = record.scope === 'group' ? 2 : 4;
+    const bubbles = state.buffer.drain(splitBubblesEnabled, maxBubbles);
     if (!bubbles.length) return;
 
     const sentBubbles: string[] = [];
+    let lastSentMsgId: string | undefined;
     for (let bi = 0; bi < bubbles.length; bi += 1) {
       const bubble = bubbles[bi]!;
       if (this.options.runtime.hasDeliveredText(record.agent, bubble)) continue;
@@ -274,7 +282,10 @@ export class OutboundCoordinator {
         const target = this.options.targetCache.resolve(record.replyTarget, this.options.limiter);
         try {
           if (target.msgId) this.options.limiter.consume(target.msgId);
-          await bot.sendText({ scope: target.scope, targetId: target.targetId, msgId: target.msgId }, chunk);
+          const receipt = await bot.sendText({ scope: target.scope, targetId: target.targetId, msgId: target.msgId }, chunk) as
+            | { id?: string }
+            | undefined;
+          if (receipt?.id) lastSentMsgId = receipt.id;
         } catch (error) {
           this.options.logger?.error(`[qq/outbound] sendText 失败 (${record.scope}:${record.peerId}): ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -289,7 +300,7 @@ export class OutboundCoordinator {
     }
 
     if (sentBubbles.length) {
-      this.options.onBotReply?.(record.scope, record.peerId, sentBubbles.join('\n'));
+      this.options.onBotReply?.(record.scope, record.peerId, sentBubbles.join('\n'), lastSentMsgId);
     }
   }
 

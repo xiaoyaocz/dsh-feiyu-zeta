@@ -80,6 +80,13 @@ export declare const settingsSchema: z.ZodObject<{
         groupMaxWaitMs: z.ZodDefault<z.ZodNumber>;
         mergeMixedGroupAdmin: z.ZodDefault<z.ZodBoolean>;
         multiBubble: z.ZodDefault<z.ZodBoolean>;
+        groupReplyMode: z.ZodDefault<z.ZodEnum<{
+            mention_or_name: "mention_or_name";
+            mention_only: "mention_only";
+            smart_all: "smart_all";
+        }>>;
+        groupMultiBubble: z.ZodDefault<z.ZodBoolean>;
+        groupTriggerAliases: z.ZodDefault<z.ZodArray<z.ZodString>>;
     }, z.core.$strict>>;
     memory: z.ZodDefault<z.ZodObject<{
         enabled: z.ZodDefault<z.ZodBoolean>;
@@ -258,6 +265,7 @@ export declare const settingsSchema: z.ZodObject<{
 }, z.core.$strict>;
 export type CompanionSettings = z.infer<typeof settingsSchema>;
 export type ChatBatchSettings = CompanionSettings['chat'];
+export type GroupReplyMode = CompanionSettings['chat']['groupReplyMode'];
 export type ImageSettings = CompanionSettings['images'];
 export type RotationSettings = CompanionSettings['rotation'];
 export declare const defaultSettings: () => CompanionSettings;
@@ -346,6 +354,13 @@ export declare const stateSnapshotSchema: z.ZodObject<{
                 groupMaxWaitMs: z.ZodDefault<z.ZodNumber>;
                 mergeMixedGroupAdmin: z.ZodDefault<z.ZodBoolean>;
                 multiBubble: z.ZodDefault<z.ZodBoolean>;
+                groupReplyMode: z.ZodDefault<z.ZodEnum<{
+                    mention_or_name: "mention_or_name";
+                    mention_only: "mention_only";
+                    smart_all: "smart_all";
+                }>>;
+                groupMultiBubble: z.ZodDefault<z.ZodBoolean>;
+                groupTriggerAliases: z.ZodDefault<z.ZodArray<z.ZodString>>;
             }, z.core.$strict>>;
             memory: z.ZodDefault<z.ZodObject<{
                 enabled: z.ZodDefault<z.ZodBoolean>;

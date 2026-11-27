@@ -215,11 +215,19 @@ export class OutboundCoordinator {
             state.buffer.clear();
             return;
         }
-        const splitBubblesEnabled = this.options.config.multiBubble && !this.options.config.streaming;
-        const bubbles = state.buffer.drain(splitBubblesEnabled, 5);
+        const chatCfg = this.options.runtime.disposed || this.options.runtime.state.closed
+            ? undefined
+            : this.options.runtime.state.settings.chat;
+        const allowMulti = this.options.config.multiBubble && (chatCfg?.multiBubble ?? true);
+        const splitBubblesEnabled = record.scope === 'group'
+            ? allowMulti && (chatCfg?.groupMultiBubble ?? false)
+            : allowMulti && !this.options.config.streaming;
+        const maxBubbles = record.scope === 'group' ? 2 : 4;
+        const bubbles = state.buffer.drain(splitBubblesEnabled, maxBubbles);
         if (!bubbles.length)
             return;
         const sentBubbles = [];
+        let lastSentMsgId;
         for (let bi = 0; bi < bubbles.length; bi += 1) {
             const bubble = bubbles[bi];
             if (this.options.runtime.hasDeliveredText(record.agent, bubble))
@@ -230,7 +238,9 @@ export class OutboundCoordinator {
                 try {
                     if (target.msgId)
                         this.options.limiter.consume(target.msgId);
-                    await bot.sendText({ scope: target.scope, targetId: target.targetId, msgId: target.msgId }, chunk);
+                    const receipt = await bot.sendText({ scope: target.scope, targetId: target.targetId, msgId: target.msgId }, chunk);
+                    if (receipt?.id)
+                        lastSentMsgId = receipt.id;
                 }
                 catch (error) {
                     this.options.logger?.error(`[qq/outbound] sendText 失败 (${record.scope}:${record.peerId}): ${error instanceof Error ? error.message : String(error)}`);
@@ -244,7 +254,7 @@ export class OutboundCoordinator {
             }
         }
         if (sentBubbles.length) {
-            this.options.onBotReply?.(record.scope, record.peerId, sentBubbles.join('\n'));
+            this.options.onBotReply?.(record.scope, record.peerId, sentBubbles.join('\n'), lastSentMsgId);
         }
     }
     async waitForTurnDelivery(sessionId, timeoutMs = 15_000) {

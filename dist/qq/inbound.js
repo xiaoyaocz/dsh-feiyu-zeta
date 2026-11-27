@@ -513,8 +513,16 @@ async function processSubBatch(items, scope, peerId, deps, options) {
         if (recentContext) {
             lines.push(`（刚才群里几句话：\n${recentContext}\n）`);
         }
+        const anyMentioned = effectiveItems.some((i) => i.mentionedBot);
+        const anyRepliedToBot = effectiveItems.some((i) => i.triggerReason === 'reply_to_bot');
+        const anyNameCall = effectiveItems.some((i) => i.triggerReason === 'name_call');
+        if (!anyMentioned && !anyRepliedToBot) {
+            lines.push(anyNameCall
+                ? '（群聊旁听提示：下面消息没有 @ 你，只是文字里提到了你的名字。请先判断对方是不是真的在跟你说话或问你；如果只是群友闲聊顺口提到你，请直接调用 chat_skip 保持沉默，不要发任何文字。）'
+                : '（群聊旁听提示：下面消息没有 @ 你，也没有明确叫你。除非明确与你直接相关且确实需要你开口，否则请直接调用 chat_skip 保持沉默，不要发任何文字。）');
+        }
         if (effectiveItems.length > 1) {
-            lines.push(`（刚才连续收到 ${effectiveItems.length} 条群消息，请结合上下文整体合并回复一次即可，不必逐条点名回答）`);
+            lines.push(`（刚才连续收到 ${effectiveItems.length} 条群消息；若需要回复，请结合上下文整体合并简短回复一次即可，不需要回复就直接调用 chat_skip，不要逐条点名回答或连发刷屏）`);
         }
     }
     for (const item of effectiveItems) {
@@ -525,7 +533,7 @@ async function processSubBatch(items, scope, peerId, deps, options) {
         }
         const body = item.text.trim();
         if (scope === 'group') {
-            lines.push(`${who}: ${body || '(发了一个附件)'}`);
+            lines.push(`${who}${item.mentionedBot ? ' (@你)' : ''}: ${body || '(发了一个附件)'}`);
         }
         else if (body) {
             lines.push(body);

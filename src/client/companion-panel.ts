@@ -138,6 +138,9 @@ interface StateResponse {
       groupMaxWaitMs: number;
       mergeMixedGroupAdmin: boolean;
       multiBubble: boolean;
+      groupReplyMode?: 'mention_or_name' | 'mention_only' | 'smart_all';
+      groupMultiBubble?: boolean;
+      groupTriggerAliases?: string[];
     };
     conversations: { allowCrossRead: boolean; allowCrossSend: boolean };
     memory: {
@@ -2644,6 +2647,9 @@ export function CompanionPanel() {
       groupMaxWaitMs: 8000,
       mergeMixedGroupAdmin: true,
       multiBubble: true,
+      groupReplyMode: 'mention_or_name',
+      groupMultiBubble: false,
+      groupTriggerAliases: [],
     };
     const updateChat = (partial: Partial<StateResponse['settings']['chat']>) =>
       setData({ ...data, settings: { ...data.settings, chat: { ...chatCfg, ...partial } } });
@@ -2767,6 +2773,58 @@ export function CompanionPanel() {
         }),
         h(
           'div',
+          { className: 'dfy-grid-2', style: { marginTop: '8px' } },
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '群聊触发策略（静默旁听上下文，不乱接话）'),
+            h(
+              'select',
+              {
+                className: 'dfy-select',
+                value: chatCfg.groupReplyMode ?? 'mention_or_name',
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+                  const mode = e.target.value as 'mention_or_name' | 'mention_only' | 'smart_all';
+                  updateChat({ groupReplyMode: mode });
+                  void patchSettings({ chat: { groupReplyMode: mode } }, '群聊触发策略已更新');
+                },
+              },
+              h('option', { value: 'mention_or_name' }, '@我 / 回复我 / 明确叫名字时响应（推荐）'),
+              h('option', { value: 'mention_only' }, '仅 @我 时才触发回复（最安静）'),
+              h('option', { value: 'smart_all' }, '旁听全部群消息并由模型自判 chat_skip'),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dfy-field' },
+            h('label', { className: 'dfy-label' }, '额外触发昵称/别名（空格或逗号分隔，当前昵称默认有效）'),
+            h('input', {
+              type: 'text',
+              className: 'dfy-input',
+              placeholder: '例如：小鲸鱼 肥鱼',
+              value: (chatCfg.groupTriggerAliases ?? []).join(' '),
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+                const aliases = e.target.value
+                  .split(/[\s,，]+/u)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .slice(0, 20);
+                updateChat({ groupTriggerAliases: aliases });
+              },
+            }),
+          ),
+        ),
+        h(SwitchControl, {
+          title: '群聊允许 ||| 多气泡连发',
+          description: '默认关闭，群聊仅发一条完整回复；开启后最多拆为 2 条短气泡',
+          checked: Boolean(chatCfg.groupMultiBubble),
+          onChange: (checked) => {
+            updateChat({ groupMultiBubble: checked });
+            void patchSettings({ chat: { groupMultiBubble: checked } }, '群聊多气泡设置已更新');
+          },
+        }),
+        h(
+          'div',
           { className: 'dfy-row' },
           h(
             'button',
@@ -2783,9 +2841,10 @@ export function CompanionPanel() {
                       groupWaitMs: chatCfg.groupWaitMs,
                       groupMentionWaitMs: chatCfg.groupMentionWaitMs,
                       groupMaxWaitMs: chatCfg.groupMaxWaitMs,
+                      groupTriggerAliases: chatCfg.groupTriggerAliases ?? [],
                     },
                   },
-                  '消息聚合节奏已保存并实时生效',
+                  '消息聚合节奏与群聊触发词已保存',
                 ),
             },
             '保存聚合节奏',

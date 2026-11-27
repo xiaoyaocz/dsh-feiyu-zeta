@@ -1,3 +1,23 @@
+export function stripBubbleDelimiters(text: string): string {
+  const raw = text.trim();
+  if (!raw || !raw.includes('|||')) return raw;
+
+  const lines = raw.split('\n');
+  let inFence = false;
+  return lines
+    .map((line) => {
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence || !line.includes('|||')) return line;
+      return line.replace(/\s*\|\|\|\s*/g, '\n');
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function splitBubbles(text: string, maxBubbles = 5): string[] {
   const raw = text.trim();
   if (!raw) return [];
@@ -68,7 +88,10 @@ export class OutboundBuffer {
     const joined = this.items.splice(0, this.items.length).join('\n').trim();
     if (!joined) return [];
     this.flushedCount += 1;
-    if (!splitMultiBubble) return [joined];
+    if (!splitMultiBubble) {
+      const cleaned = stripBubbleDelimiters(joined);
+      return cleaned ? [cleaned] : [];
+    }
     return splitBubbles(joined, maxBubbles);
   }
 

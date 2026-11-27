@@ -36,11 +36,25 @@ describe('persona/prompt-builder', () => {
     });
 
     expect(groupPrompt).toContain(settings.name);
+    expect(groupPrompt).toContain('【群聊克制原则】');
     expect(groupPrompt).toContain('chat_skip');
     expect(groupPrompt).toContain('多条连续消息');
     expect(groupPrompt).toContain('整体回应一次');
     expect(groupPrompt).toContain('|||');
+    expect(groupPrompt).toContain('不要使用 ||| 连发多条气泡');
     expect(groupPrompt).not.toMatch(/DeepSeek Harness|software engineering|bash|tool call conventions/i);
+
+    const multiBubbleSettings = defaultSettings();
+    multiBubbleSettings.chat.groupMultiBubble = true;
+    const multiGroupPrompt = buildSystemPromptText({
+      settings: multiBubbleSettings,
+      binding: { key: 'qq:app:group:g1', appId: 'app', scope: 'group', peerId: 'g1', sessionId: 's1' },
+      isLife: false,
+      isSubagent: false,
+      artifactsDir: '/tmp/artifacts',
+      memoryEngine: memory,
+    });
+    expect(multiGroupPrompt).toContain('最多拆 2 条');
 
     const directPrompt = buildSystemPromptText({
       settings,
@@ -52,6 +66,31 @@ describe('persona/prompt-builder', () => {
     });
     expect(directPrompt).toContain('一对一私聊');
     expect(directPrompt).not.toContain('chat_skip');
+
+    memory.saveHandover({
+      conversationKey: 'qq:app:group:g1',
+      conversationLabel: '测试群',
+      scope: 'group',
+      peerId: 'g1',
+      summary: '刚才群友在聊午饭吃什么',
+      ongoingTopics: ['午饭'],
+      openLoops: [],
+      recentExcerpt: '- 阿哲: 中午吃面吗',
+      reason: 'scheduled_interval',
+      messageCount: 10,
+      tokenCount: 500,
+      rotatedAt: Date.now(),
+    });
+    const groupDynamic = buildDynamicContextText({
+      settings,
+      binding: { key: 'qq:app:group:g1', appId: 'app', scope: 'group', peerId: 'g1', sessionId: 's1' },
+      isLife: false,
+      isSubagent: false,
+      artifactsDir: '/tmp/artifacts',
+      memoryEngine: memory,
+    });
+    expect(groupDynamic).toContain('不要因为刚翻篇就主动插嘴');
+    expect(groupDynamic).toContain('chat_skip');
 
     memory.close();
   });

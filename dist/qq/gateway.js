@@ -8,6 +8,7 @@ import { handleSlashCommand } from "./commands.js";
 import { registerConversationTools } from "./conversations.js";
 import { extractAllMsgElements, registerForwardTool } from "./forwarded.js";
 import { GatewayWatchdog } from "./gateway-watchdog.js";
+import { evaluateGroupTrigger } from "./group-trigger.js";
 import { GroupHistoryStore } from "./history-store.js";
 import { processInboundBatch } from "./inbound.js";
 import { ApprovalChannel, QuestionChannel } from "./interactions.js";
@@ -154,11 +155,11 @@ export async function bootstrapGateway(options) {
         limiter,
         targetCache,
         logger,
-        onBotReply: (scope, peerId, text) => {
+        onBotReply: (scope, peerId, text, msgId) => {
             if (scope === 'group') {
                 const senderName = runtime.disposed || runtime.state.closed ? '大肥鱼' : runtime.state.identity.name;
                 history.push(peerId, {
-                    msgId: `bot-${Date.now()}`,
+                    msgId: msgId || `bot-${Date.now()}`,
                     senderId: config.appId,
                     senderName,
                     content: text.slice(0, 300),
@@ -257,6 +258,7 @@ export async function bootstrapGateway(options) {
         bot.use(mentionGate({
             resolveConfig: () => ({ requireMentionInGroup: config.requireMention }),
             ignoreOtherMentions: false,
+            passthrough: true,
         }));
         bot.use(contentSanitizer({ parseFaceTags: true }));
         bot.use(typingIndicator());
@@ -293,15 +295,16 @@ export async function bootstrapGateway(options) {
                 }
             }
             const mentionState = mwCtx.state.mention;
+            const explicitBotMention = Array.isArray(msg.mentions) && msg.mentions.some((m) => m?.is_you === true);
             const mentionedBot = scope === 'group'
-                ? (mentionState?.wasMentioned ?? mentionState?.mentioned ?? (Array.isArray(msg.mentions) && msg.mentions.length > 0))
+                ? (mentionState?.wasMentioned ?? mentionState?.mentioned ?? explicitBotMention)
                 : true;
+            const mentionedOtherOnly = scope === 'group' &&
+                !mentionedBot &&
+                Array.isArray(msg.mentions) &&
+                msg.mentions.length > 0;
             const text = (msg.content || '').trim();
-            if (text.startsWith('/')) {
-                const handled = await handleSlashCommand({ scope, peerId, senderId: msg.senderId, text, replyTarget }, { runtime, manager, rotator, sendReply: sendReplyText, logger });
-                if (handled)
-                    return;
-            }
+            const quoted = extractQuotedInfo(msg);
             if (scope === 'group') {
                 history.push(peerId, {
                     msgId: msg.messageId,
@@ -310,9 +313,46 @@ export async function bootstrapGateway(options) {
                     content: text || (msg.attachments?.length ? '[附件]' : ''),
                     timestamp: Date.now(),
                     mentionedBot,
+                    refIdx: msg.msgIdx,
                 });
             }
-            const quoted = extractQuotedInfo(msg);
+            if (text.startsWith('/') && (scope !== 'group' || mentionedBot || !config.requireMention)) {
+                const handled = await handleSlashCommand({ scope, peerId, senderId: msg.senderId, text, replyTarget }, { runtime, manager, rotator, sendReply: sendReplyText, logger });
+                if (handled)
+                    return;
+            }
+            let triggerReason;
+            if (scope === 'group') {
+                const settingsReady = !runtime.disposed && !runtime.state.closed;
+                const chatCfg = settingsReady ? runtime.state.settings.chat : undefined;
+                const effectiveMode = config.requireMention
+                    ? 'mention_only'
+                    : (chatCfg?.groupReplyMode ?? 'mention_or_name');
+                const botName = settingsReady ? runtime.state.identity.name : '小鲸鱼';
+                const refMsgId = msg.raw?.message_reference?.message_id;
+                const refMsgIdx = msg.refMsgIdx;
+                const repliedToBot = history.isReplyToBot(peerId, {
+                    refMsgId,
+                    refMsgIdx,
+                    quotedText: quoted.quotedText,
+                });
+                const verdict = evaluateGroupTrigger({
+                    mode: effectiveMode,
+                    mentionedBot,
+                    mentionedOtherOnly,
+                    repliedToBot,
+                    text,
+                    botName,
+                    aliases: chatCfg?.groupTriggerAliases,
+                });
+                if (!verdict.shouldProcess) {
+                    logger.debug(`[qq/gateway] 群聊旁听忽略无关消息 (group=${peerId}, mode=${effectiveMode}, sender=${msg.senderId})`);
+                    return;
+                }
+                if (verdict.triggerReason !== 'ignored') {
+                    triggerReason = verdict.triggerReason;
+                }
+            }
             const queued = {
                 scope,
                 peerId,
@@ -327,6 +367,7 @@ export async function bootstrapGateway(options) {
                 rawPayload: msg.raw,
                 replyTarget,
                 receivedAt: Date.now(),
+                ...(triggerReason ? { triggerReason } : {}),
             };
             const res = batcher.enqueue(queued);
             if (!res.accepted && res.reason) {

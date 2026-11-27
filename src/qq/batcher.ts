@@ -15,6 +15,7 @@ export interface QueuedInboundMessage {
   rawPayload?: unknown;
   replyTarget: ReplyTarget;
   receivedAt: number;
+  triggerReason?: 'mention' | 'reply_to_bot' | 'name_call' | 'bystander';
 }
 
 export interface InboundBatch {

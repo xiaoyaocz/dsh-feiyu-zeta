@@ -6,6 +6,11 @@ export interface GroupHistoryItem {
   timestamp: number;
   mentionedBot: boolean;
   isBot?: boolean;
+  refIdx?: string;
+}
+
+function normalizeMatchText(text?: string): string {
+  return (text ?? '').trim().replace(/\s+/g, ' ');
 }
 
 export class GroupHistoryStore {
@@ -28,6 +33,25 @@ export class GroupHistoryStore {
     const list = this.items.get(groupId) ?? [];
     if (!count || count >= list.length) return [...list];
     return list.slice(list.length - count);
+  }
+
+  isReplyToBot(groupId: string, opts: { refMsgId?: string; refMsgIdx?: string; quotedText?: string }): boolean {
+    const list = this.items.get(groupId);
+    if (!list?.length) return false;
+    const quoted = normalizeMatchText(opts.quotedText);
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const entry = list[i]!;
+      if (!entry.isBot) continue;
+      if (opts.refMsgId && entry.msgId === opts.refMsgId) return true;
+      if (opts.refMsgIdx && entry.refIdx && entry.refIdx === opts.refMsgIdx) return true;
+      if (quoted.length >= 4) {
+        const content = normalizeMatchText(entry.content);
+        if (content.length >= 4 && (content.includes(quoted) || quoted.includes(content))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   format(groupId: string, excludeMsgIds?: Set<string>, limit = 8): string {
