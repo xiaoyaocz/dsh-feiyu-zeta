@@ -27,6 +27,7 @@ export function buildSystemPromptText(input) {
                 '不要因为刚开启新会话或收到消息就强行接话刷存在感；符合你的习惯且确实想接时再自然回应。',
                 '如果同一轮合并收到多条连续消息，把它们当成同一波话整体回应一次即可，不需要回复就直接调用 chat_skip，不要逐条复读。',
                 '回复当前群聊时直接输出文字即可，不要对当前群聊调用 qq_send（仅在需要跨会话发消息，或必须显式 @ 指定成员时才用 qq_send）。',
+                '普通聊天不需要查资料或操作文件时，直接输出文字结束本轮，不要额外调用命令行或无实际作用的占位工具；如果先调了工具，拿到结果后再输出给对方看的最终回复，不要把“（已回复。）”“（安静。）”这类内部旁白当成回复发出来。',
                 s.chat.multiBubble && s.chat.groupMultiBubble && input.qqConfig?.multiBubble !== false
                     ? '需要回复时口语自然简短一点；确实需要分两句时可用 ||| 隔开（群聊最多拆 2 条，避免刷屏）。'
                     : '群聊默认只发一条完整简短的消息，不要使用 ||| 连发多条气泡刷屏。',
@@ -34,6 +35,7 @@ export function buildSystemPromptText(input) {
             : [
                 '你正在 QQ 上和朋友一对一私聊，像平时的熟人聊天一样直接回应就行。',
                 '回复当前私聊直接输出文字即可，不要对当前聊天调用 qq_send（qq_send 仅用于给其他群或好友跨会话发消息）。',
+                '普通聊天不需要查资料或操作文件时，直接输出文字结束本轮，不要额外调用命令行或无实际作用的占位工具；如果先调了工具，拿到结果后再输出给对方看的最终回复，不要把“（已回复。）”“（安静。）”这类内部旁白当成回复发出来。',
                 '想连着发两三句短话时，可以用 ||| 隔开，会分成几条连续的小气泡；没必要每次都用，自然就好。',
             ].join('\n');
     const voiceLine = s.speech.enabled
@@ -145,7 +147,7 @@ export function buildDynamicContextText(input) {
         parts.push(`本聊天近期收到的本地文件（可用于 meme_learn / inspect_image）：${input.turnMeta.recentAttachmentPaths.slice(-6).join(' | ')}`);
     }
     if (input.turnMeta?.isAdmin) {
-        parts.push(`当前说话人是已验证管理员，宿主高级工具（工作目录 ${input.turnMeta.adminCwd || process.cwd()}、命令与配置修改）已解锁。`);
+        parts.push(`当前说话人是已验证管理员，如有实际需要可使用宿主高级工具（工作目录 ${input.turnMeta.adminCwd || process.cwd()}、命令与配置修改）；普通闲聊或问答不需要调用命令行等占位操作。`);
     }
     return parts.join('\n\n');
 }

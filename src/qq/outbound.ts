@@ -43,6 +43,60 @@ function hasToolCallBlocks(content: unknown): boolean {
   });
 }
 
+export interface TurnTextStep {
+  text: string;
+  hadToolCalls: boolean;
+}
+
+const PURE_PARENTHETICAL_NOTE_RE = /^[（(【\[]([^）)】\]]{1,60})[）)】\]]$/u;
+
+const PARENTHETICAL_META_CUE_RE =
+  /(?:已回复|已经回复|回复过|回过|已发|发过|已记|记下|跳过|不多说|不再|不重复|不用再|无需再|不插嘴|不发|不啰嗦|安静|沉默|闭嘴|旁观|围观|略过|收工|结束|完成|搞定|已处理|上面.{0,6}(?:说|回|答)|前面.{0,6}(?:说|回|答)|already\s+(?:replied|answered|sent)|no\s+(?:further|more)\s+repl(?:y|ies)|done|skipped|noop|silence|quiet)/iu;
+
+const META_CLOSURE_CLAUSE_RE =
+  /^(?:(?:上面|前面|刚才|本轮|这轮|刚刚)?(?:已经?|都)?(?:回复|回答|回过|发过|发出|发送|说完|答过|记下|记录|更新|保存|跳过|处理|搞定|完成|结束)(?:过|了|好了|完毕|完成)?|(?:不用|无需|不再|不必|别|不)(?:再)?(?:多说|重复|发|回复|插嘴|说话|补|啰嗦)[^。\n]{0,16}|(?:安静|沉默|闭嘴|旁观|围观|略过|收工|结束|完成|搞定|跳过)[^。\n]{0,12}|(?:already\s+(?:replied|answered|sent)|no\s+(?:further|more)\s+repl(?:y|ies)|done|skipped|noop|silence|quiet))$/iu;
+
+export function isTurnClosureStub(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.includes('\n') || trimmed.length > 60) return false;
+  const parenMatch = PURE_PARENTHETICAL_NOTE_RE.exec(trimmed);
+  if (parenMatch) {
+    return PARENTHETICAL_META_CUE_RE.test(parenMatch[1]!.trim());
+  }
+  const normalized = trimmed.replace(/[。！!?.…\s]+$/gu, '').trim();
+  if (!normalized || normalized.length > 36) return false;
+  const clauses = normalized.split(/[，,、；;：:—]+/u).map((c) => c.trim()).filter(Boolean);
+  return clauses.length > 0 && clauses.every((clause) => META_CLOSURE_CLAUSE_RE.test(clause));
+}
+
+export function selectTurnOutboundText(steps: readonly TurnTextStep[], okReason: boolean): string | undefined {
+  if (!steps.length) return undefined;
+  if (steps.length === 1) {
+    const only = steps[0]!;
+    if (!only.hadToolCalls) return only.text;
+    return okReason ? only.text : undefined;
+  }
+
+  const nonToolSteps = steps.filter((s) => !s.hadToolCalls);
+  const toolSteps = steps.filter((s) => s.hadToolCalls);
+  const substantiveToolSteps = toolSteps.filter((s) => !isTurnClosureStub(s.text));
+  const hasPriorSubstantiveToolText = substantiveToolSteps.length > 0;
+
+  const substantiveFinalSteps = hasPriorSubstantiveToolText
+    ? nonToolSteps.filter((s) => !isTurnClosureStub(s.text))
+    : nonToolSteps;
+
+  if (substantiveFinalSteps.length > 0) {
+    return substantiveFinalSteps.map((s) => s.text).join('\n').trim() || undefined;
+  }
+
+  if (okReason && substantiveToolSteps.length > 0) {
+    return substantiveToolSteps[substantiveToolSteps.length - 1]!.text;
+  }
+
+  return undefined;
+}
+
 export function registerChatSkipTool(runtime: CompanionRuntime): void {
   registerJsonTool(runtime.ctx, {
     name: 'chat_skip',
@@ -61,10 +115,11 @@ export function registerChatSkipTool(runtime: CompanionRuntime): void {
 
 interface TurnDeliveryState {
   buffer: OutboundBuffer;
-  committedTexts: string[];
-  fallbackToolStepText: string;
+  steps: TurnTextStep[];
+  deliveredTexts: string[];
   stream?: StreamSession;
   streamText: string;
+  streamCompletedText: string;
   flushPromise?: Promise<void>;
   waiters: Array<() => void>;
 }
@@ -112,10 +167,11 @@ export class OutboundCoordinator {
 
       if (event.type === 'turn/start') {
         state.buffer.clear();
-        state.committedTexts.length = 0;
-        state.fallbackToolStepText = '';
+        state.steps.length = 0;
+        state.deliveredTexts.length = 0;
         state.stream = undefined;
         state.streamText = '';
+        state.streamCompletedText = '';
         state.flushPromise = undefined;
         return;
       }
@@ -124,13 +180,10 @@ export class OutboundCoordinator {
         const msg = event.data?.message ?? event.message;
         const text = extractTextBlocks(msg?.content);
         if (!text) return;
-        if (hasToolCallBlocks(msg?.content)) {
-          state.fallbackToolStepText = text;
-          return;
-        }
-        state.fallbackToolStepText = '';
-        state.buffer.push(text);
-        state.committedTexts.push(text);
+        state.steps.push({
+          text,
+          hadToolCalls: hasToolCallBlocks(msg?.content),
+        });
         return;
       }
 
@@ -176,7 +229,8 @@ export class OutboundCoordinator {
         state.streamText = '';
         if (
           this.options.runtime.isGroupSkipped(record.agent) ||
-          this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)
+          this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent) ||
+          Boolean(state.streamCompletedText)
         ) {
           state.stream = undefined;
           return;
@@ -208,7 +262,8 @@ export class OutboundCoordinator {
         const finalStream = state.stream;
         state.stream = undefined;
         if (state.streamText.trim()) {
-          void finalStream.update(state.streamText.trim()).then(() => finalStream.complete()).catch(() => {});
+          state.streamCompletedText = state.streamText.trim();
+          void finalStream.update(state.streamCompletedText).then(() => finalStream.complete()).catch(() => {});
         }
       }
     });
@@ -229,9 +284,10 @@ export class OutboundCoordinator {
     if (!state) {
       state = {
         buffer: new OutboundBuffer(),
-        committedTexts: [],
-        fallbackToolStepText: '',
+        steps: [],
+        deliveredTexts: [],
         streamText: '',
+        streamCompletedText: '',
         waiters: [],
       };
       this.turns.set(sessionId, state);
@@ -243,50 +299,68 @@ export class OutboundCoordinator {
     const record = this.options.manager.findBySessionId(sessionId);
     if (!record) {
       state.buffer.clear();
-      state.fallbackToolStepText = '';
+      state.steps.length = 0;
+      state.deliveredTexts.length = 0;
+      state.stream = undefined;
+      state.streamText = '';
+      state.streamCompletedText = '';
       return;
     }
 
     if (this.options.runtime.isGroupSkipped(record.agent)) {
       state.buffer.clear();
-      state.committedTexts.length = 0;
-      state.fallbackToolStepText = '';
+      state.steps.length = 0;
+      state.deliveredTexts.length = 0;
+      state.stream = undefined;
+      state.streamText = '';
+      state.streamCompletedText = '';
       return;
     }
 
     if (this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)) {
       state.buffer.clear();
-      state.committedTexts.length = 0;
-      state.fallbackToolStepText = '';
+      state.steps.length = 0;
+      state.deliveredTexts.length = 0;
       state.stream = undefined;
       state.streamText = '';
+      state.streamCompletedText = '';
       return;
     }
 
     if (state.stream) {
       try {
-        if (state.streamText.trim()) {
-          await state.stream.update(state.streamText.trim());
+        const streamFinal = state.streamText.trim();
+        if (streamFinal) {
+          await state.stream.update(streamFinal);
           await state.stream.complete();
-          this.options.runtime.noteReplyDelivered(record.agent, undefined, state.streamText.trim());
-          this.options.onBotReply?.(record.scope, record.peerId, state.streamText.trim());
+          state.streamCompletedText = streamFinal;
+          state.deliveredTexts.push(streamFinal);
+          this.options.runtime.noteReplyDelivered(record.agent, undefined, streamFinal);
+          this.options.onBotReply?.(record.scope, record.peerId, streamFinal);
         }
       } catch (err) {
         this.options.logger?.warn(`[qq/outbound] 完成流式发送失败: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         state.stream = undefined;
       }
+      state.steps.length = 0;
       state.buffer.clear();
       return;
     }
 
     // If streaming already sent final text, skip duplicate buffered send.
-    if (this.options.config.streaming && record.scope === 'c2c' && state.streamText.trim()) {
-      this.options.runtime.noteReplyDelivered(record.agent, undefined, state.streamText.trim());
-      this.options.onBotReply?.(record.scope, record.peerId, state.streamText.trim());
+    const completedStreamText = state.streamCompletedText || state.streamText.trim();
+    if (this.options.config.streaming && record.scope === 'c2c' && completedStreamText) {
+      state.deliveredTexts.push(completedStreamText);
+      this.options.runtime.noteReplyDelivered(record.agent, undefined, completedStreamText);
+      this.options.onBotReply?.(record.scope, record.peerId, completedStreamText);
+      state.steps.length = 0;
       state.buffer.clear();
       return;
     }
+
+    const selectedText = selectTurnOutboundText(state.steps, okReason);
+    state.steps.length = 0;
 
     const bot = this.activeBot();
     if (!bot) {
@@ -295,12 +369,12 @@ export class OutboundCoordinator {
       return;
     }
 
-    const fallbackText = state.fallbackToolStepText;
-    state.fallbackToolStepText = '';
-    if (!state.buffer.peekJoined() && okReason && fallbackText) {
-      state.buffer.push(fallbackText);
-      state.committedTexts.push(fallbackText);
+    if (!selectedText) {
+      state.buffer.clear();
+      return;
     }
+
+    state.buffer.push(selectedText);
 
     const chatCfg = this.options.runtime.disposed || this.options.runtime.state.closed
       ? undefined
@@ -342,6 +416,7 @@ export class OutboundCoordinator {
     }
 
     if (sentBubbles.length) {
+      state.deliveredTexts.push(...sentBubbles);
       this.options.onBotReply?.(record.scope, record.peerId, sentBubbles.join('\n'), lastSentMsgId);
     }
   }
@@ -359,7 +434,7 @@ export class OutboundCoordinator {
         state.flushPromise,
         delay(timeoutMs).catch(() => {}),
       ]);
-    } else if (state.buffer.peekJoined()) {
+    } else if (state.steps.length > 0 || state.buffer.peekJoined()) {
       await Promise.race([
         new Promise<void>((resolve) => state.waiters.push(resolve)),
         delay(3000).catch(() => {}),
@@ -367,8 +442,8 @@ export class OutboundCoordinator {
       const nextFlush = this.turns.get(sessionId)?.flushPromise;
       if (nextFlush) await nextFlush.catch(() => {});
     }
-    const text = state.committedTexts.join('\n').trim();
-    state.committedTexts.length = 0;
+    const text = state.deliveredTexts.join('\n').trim();
+    state.deliveredTexts.length = 0;
     if (text) return text;
     if (record && this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)) {
       return this.options.runtime.getDeliveredCurrentChatTexts(record.agent).join('\n').trim();

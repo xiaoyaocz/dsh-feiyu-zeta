@@ -5,6 +5,12 @@ import type { CompanionRuntime } from '../core/runtime.ts';
 import type { SessionManager } from '../core/session-manager.ts';
 import type { Logger } from '../types.ts';
 import { type ReplyLimiter, type TargetCache } from './reply-control.ts';
+export interface TurnTextStep {
+    text: string;
+    hadToolCalls: boolean;
+}
+export declare function isTurnClosureStub(text: string): boolean;
+export declare function selectTurnOutboundText(steps: readonly TurnTextStep[], okReason: boolean): string | undefined;
 export declare function registerChatSkipTool(runtime: CompanionRuntime): void;
 export declare class OutboundCoordinator {
     private readonly options;

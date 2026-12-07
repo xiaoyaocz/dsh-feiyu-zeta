@@ -8,7 +8,7 @@ import { CompanionRuntime } from '../core/runtime.ts';
 import type { SessionRecord } from '../core/session-types.ts';
 import { CompanionState } from '../core/state.ts';
 import { MemoryEngine } from '../memory/engine.ts';
-import { OutboundCoordinator } from './outbound.ts';
+import { isTurnClosureStub, OutboundCoordinator, selectTurnOutboundText } from './outbound.ts';
 import { ReplyLimiter, TargetCache } from './reply-control.ts';
 
 const tempDirs: string[] = [];
@@ -491,5 +491,292 @@ describe('qq/outbound-dedup', () => {
     } finally {
       h.cleanup();
     }
+  });
+
+  it('delivers real tool-step reply when followed by meta-closure stub (Turn 11 repro)', async () => {
+    const h = await createRuntimeAndOutbound();
+    try {
+      const ac = new AbortController();
+      const handle = h.runtime.beginRequest(
+        h.groupRecord.agent,
+        [{ senderId: 'user-1', messageId: 'msg-t11', text: 'qwen4-35b什么水平' }],
+        true,
+        { conversationLabel: '群 g1', speakerPersonIds: [], queryText: 'qwen4-35b什么水平', recentAttachmentPaths: [] },
+        ac.signal,
+      );
+
+      h.emit('session/event', { id: h.groupRecord.sessionId }, { type: 'turn/start', data: { turn: 11 } });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              {
+                type: 'text',
+                text: 'qwen4 的规格我没实际看过，不敢乱报|||不过 35B-A3B 这种 MoE，跑起来只激活 3B 左右，速度不慢是真的',
+              },
+              { type: 'tool-call', id: 'c-bash-1', name: 'bash', arguments: '{"command":"echo check"}' },
+            ],
+          },
+        },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [{ type: 'text', text: '（已回复，不多说第二遍。）' }],
+          },
+        },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'turn/end',
+        data: { turn: 11, reason: { kind: 'completed' } },
+      });
+
+      const expected =
+        'qwen4 的规格我没实际看过，不敢乱报\n不过 35B-A3B 这种 MoE，跑起来只激活 3B 左右，速度不慢是真的';
+      const delivered = await h.outbound.waitForTurnDelivery(h.groupRecord.sessionId);
+      expect(h.botSent).toEqual([{ scope: 'group', targetId: 'g1', text: expected }]);
+      expect(h.botReplyEvents).toHaveLength(1);
+      expect(h.botReplyEvents[0]?.text).toBe(expected);
+      expect(delivered).toBe(expected);
+
+      h.runtime.endRequest(h.groupRecord.agent, handle);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('delivers real tool-step reply after earlier tool calls when followed by （已回复。） (Turn 12 repro)', async () => {
+    const h = await createRuntimeAndOutbound();
+    try {
+      const ac = new AbortController();
+      const handle = h.runtime.beginRequest(
+        h.groupRecord.agent,
+        [{ senderId: 'user-1', messageId: 'msg-t12', text: '？' }],
+        true,
+        { conversationLabel: '群 g1', speakerPersonIds: [], queryText: '？', recentAttachmentPaths: [] },
+        ac.signal,
+      );
+
+      h.emit('session/event', { id: h.groupRecord.sessionId }, { type: 'turn/start', data: { turn: 12 } });
+      // Step 1: web_search with no text
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [{ type: 'tool-call', id: 'c-search-12', name: 'web_search', arguments: '{}' }],
+          },
+        },
+      });
+      // Step 2: real answer + noop bash tool call
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              {
+                type: 'text',
+                text: '查了下，Qwen4-35B-A3B 是 12 月 4 号刚开源的，总参 35B、每次只激活 3B|||坑是它 4bit 量化最小也要 32G',
+              },
+              { type: 'tool-call', id: 'c-bash-12', name: 'bash', arguments: '{"command":"echo done"}' },
+            ],
+          },
+        },
+      });
+      // Step 3: closure stub
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [{ type: 'text', text: '（已回复。）' }],
+          },
+        },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'turn/end',
+        data: { turn: 12, reason: { kind: 'completed' } },
+      });
+
+      const expected =
+        '查了下，Qwen4-35B-A3B 是 12 月 4 号刚开源的，总参 35B、每次只激活 3B\n坑是它 4bit 量化最小也要 32G';
+      const delivered = await h.outbound.waitForTurnDelivery(h.groupRecord.sessionId);
+      expect(h.botSent).toEqual([{ scope: 'group', targetId: 'g1', text: expected }]);
+      expect(h.botReplyEvents[0]?.text).toBe(expected);
+      expect(delivered).toBe(expected);
+
+      h.runtime.endRequest(h.groupRecord.agent, handle);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('handles unwrapped meta-closure stubs without breaking legitimate parenthetical emotes', async () => {
+    const h = await createRuntimeAndOutbound();
+    try {
+      const ac = new AbortController();
+      const handle = h.runtime.beginRequest(
+        h.groupRecord.agent,
+        [{ senderId: 'user-1', messageId: 'msg-stub', text: '测试' }],
+        true,
+        { conversationLabel: '群 g1', speakerPersonIds: [], queryText: '测试', recentAttachmentPaths: [] },
+        ac.signal,
+      );
+
+      // 1. Unwrapped meta-closure stub after tool-step text
+      h.emit('session/event', { id: h.groupRecord.sessionId }, { type: 'turn/start', data: { turn: 1 } });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              { type: 'text', text: '这是真正的答案' },
+              { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' },
+            ],
+          },
+        },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '已回复，不再重复。' }] } },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'turn/end',
+        data: { turn: 1, reason: { kind: 'completed' } },
+      });
+      expect(await h.outbound.waitForTurnDelivery(h.groupRecord.sessionId)).toBe('这是真正的答案');
+
+      // 2. Single-step parenthetical emote must still be delivered
+      h.emit('session/event', { id: h.groupRecord.sessionId }, { type: 'turn/start', data: { turn: 2 } });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '（笑死）' }] } },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'turn/end',
+        data: { turn: 2, reason: { kind: 'completed' } },
+      });
+      expect(await h.outbound.waitForTurnDelivery(h.groupRecord.sessionId)).toBe('（笑死）');
+
+      // 3. Multi-step where final step is a real parenthetical emote -> deliver Step 2, not "我先查一下"
+      h.emit('session/event', { id: h.groupRecord.sessionId }, { type: 'turn/start', data: { turn: 3 } });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              { type: 'text', text: '我先查一下' },
+              { type: 'tool-call', id: 'c2', name: 'web_search', arguments: '{}' },
+            ],
+          },
+        },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '（笑死，根本查不到）' }] } },
+      });
+      h.emit('session/event', { id: h.groupRecord.sessionId }, {
+        type: 'turn/end',
+        data: { turn: 3, reason: { kind: 'completed' } },
+      });
+      expect(await h.outbound.waitForTurnDelivery(h.groupRecord.sessionId)).toBe('（笑死，根本查不到）');
+
+      h.runtime.endRequest(h.groupRecord.agent, handle);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('does not open a second C2C stream when step 2 emits a closure stub after step 1 streamed', async () => {
+    const h = await createRuntimeAndOutbound({ streaming: true });
+    try {
+      const ac = new AbortController();
+      const handle = h.runtime.beginRequest(
+        h.c2cRecord.agent,
+        [{ senderId: 'u1', messageId: 'msg-s1', text: 'hi' }],
+        false,
+        { conversationLabel: '私聊 u1', speakerPersonIds: [], queryText: 'hi', recentAttachmentPaths: [] },
+        ac.signal,
+      );
+
+      h.emit('session/event', { id: h.c2cRecord.sessionId }, { type: 'turn/start', data: { turn: 1 } });
+      h.emit('agent/assistant-stream', { agent: h.c2cRecord.agent, frame: { type: 'start' } });
+      h.emit('agent/assistant-stream', {
+        agent: h.c2cRecord.agent,
+        frame: { type: 'chunk', chunk: { type: 'text-delta', text: '正式回复内容' } },
+      });
+      h.emit('agent/assistant-stream', { agent: h.c2cRecord.agent, frame: { type: 'end' } });
+      h.emit('session/event', { id: h.c2cRecord.sessionId }, {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              { type: 'text', text: '正式回复内容' },
+              { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' },
+            ],
+          },
+        },
+      });
+
+      // Step 2 attempts another stream for "（已回复。）"
+      h.emit('agent/assistant-stream', { agent: h.c2cRecord.agent, frame: { type: 'start' } });
+      h.emit('agent/assistant-stream', {
+        agent: h.c2cRecord.agent,
+        frame: { type: 'chunk', chunk: { type: 'text-delta', text: '（已回复。）' } },
+      });
+      h.emit('agent/assistant-stream', { agent: h.c2cRecord.agent, frame: { type: 'end' } });
+      h.emit('session/event', { id: h.c2cRecord.sessionId }, {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '（已回复。）' }] } },
+      });
+      h.emit('session/event', { id: h.c2cRecord.sessionId }, {
+        type: 'turn/end',
+        data: { turn: 1, reason: { kind: 'completed' } },
+      });
+
+      const delivered = await h.outbound.waitForTurnDelivery(h.c2cRecord.sessionId);
+      expect(h.streamOpens).toHaveLength(1);
+      expect(h.botSent).toHaveLength(0);
+      expect(delivered).toBe('正式回复内容');
+
+      h.runtime.endRequest(h.c2cRecord.agent, handle);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('classifies closure stubs and selects outbound steps accurately', () => {
+    expect(isTurnClosureStub('（已回复。）')).toBe(true);
+    expect(isTurnClosureStub('（已回复，不多说第二遍。）')).toBe(true);
+    expect(isTurnClosureStub('(已经回复了)')).toBe(true);
+    expect(isTurnClosureStub('已回复，不再重复。')).toBe(true);
+    expect(isTurnClosureStub('Already replied.')).toBe(true);
+
+    expect(isTurnClosureStub('（笑死）')).toBe(false);
+    expect(isTurnClosureStub('（笑死，根本查不到）')).toBe(false);
+    expect(isTurnClosureStub('答案是 B')).toBe(false);
+    expect(isTurnClosureStub('（不过我觉得可以试试 Qwen4）')).toBe(false);
+
+    expect(
+      selectTurnOutboundText(
+        [
+          { text: '我先查一下', hadToolCalls: true },
+          { text: '查到了，是 12 月 4 日开源的', hadToolCalls: false },
+        ],
+        true,
+      ),
+    ).toBe('查到了，是 12 月 4 日开源的');
+
+    expect(
+      selectTurnOutboundText(
+        [
+          { text: '这是正文', hadToolCalls: true },
+          { text: '（已回复。）', hadToolCalls: false },
+        ],
+        true,
+      ),
+    ).toBe('这是正文');
+
+    expect(selectTurnOutboundText([{ text: '出错前中途话', hadToolCalls: true }], false)).toBeUndefined();
   });
 });
