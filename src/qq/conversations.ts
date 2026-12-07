@@ -59,12 +59,12 @@ export function registerConversationTools(runtime: CompanionRuntime, getManager:
 
   registerJsonTool(runtime.ctx, {
     name: 'qq_send',
-    description: '主动向指定 QQ 私聊或群聊发送文字消息（支持在群里通过 target="group:<群ID>@<成员ID>" 或 mentionOpenId @ 指定成员；平时直接回复当前聊天即可）。',
+    description: '跨会话主动发消息、定时任务/自主生活发消息，或在群聊中需要显式 @ 指定成员（mentionOpenId / group:<群ID>@<成员ID>）时使用。回复当前所在的 QQ 聊天请直接输出回复文字，不要调用 qq_send，避免重复发送。',
     parameters: {
       type: 'object',
       properties: {
         text: { type: 'string', description: '要发送的文字内容（1-4500字）' },
-        target: { type: 'string', description: '目标会话：私聊 c2c:<openid>、群聊 group:<groupOpenId>，或在群里 @ 指定成员 group:<groupOpenId>@<memberOpenId>' },
+        target: { type: 'string', description: '目标会话：私聊 c2c:<openid>、群聊 group:<groupOpenId>，或在群里 @ 指定成员 group:<groupOpenId>@<memberOpenId>（仅跨会话、自主生活/定时任务或需显式 @ 某人时填写；普通回复当前聊天不要调用本工具）' },
         mentionOpenId: { type: 'string', description: '可选：发往群聊时要 @ 的群成员 member_openid（效果同 target 写 group:<群ID>@<成员ID>）' },
       },
       required: ['text'],

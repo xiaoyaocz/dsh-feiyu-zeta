@@ -7,6 +7,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials';
 import { attachCompanionPrompt } from "../persona/prompt-builder.js";
 import { toLosslessJson } from "../shared/tool-output.js";
 import { PLUGIN_ROOT, resolveDshHome, withinPath } from "../shared/utils.js";
+import { stripBubbleDelimiters } from "../qq/outbound-buffer.js";
 import { DelegationRegistry } from "./delegation.js";
 import { requestAuthority, toolDenial } from "./permissions.js";
 import { ensureSessionPermissionMode } from "./session-permissions.js";
@@ -510,6 +511,8 @@ export class CompanionRuntime {
             detach: () => signal?.removeEventListener('abort', abort),
             deliveredText: new Set(),
             deliveredFiles: new Set(),
+            deliveredCurrentChatViaTool: false,
+            deliveredCurrentChatTexts: [],
             turnMeta,
         });
         return handle;
@@ -567,6 +570,26 @@ export class CompanionRuntime {
         if (!req || req.controller.signal.aborted)
             return false;
         return req.deliveredText.has(digest(text.trim().replaceAll('\r\n', '\n')));
+    }
+    noteCurrentChatToolText(agent, text, expectedHandle) {
+        const req = this.requests.get(agentId(agent));
+        if (!req || req.controller.signal.aborted || (expectedHandle && req.handle !== expectedHandle))
+            return;
+        req.deliveredCurrentChatViaTool = true;
+        const cleaned = text.trim();
+        if (cleaned && !req.deliveredCurrentChatTexts.includes(cleaned)) {
+            req.deliveredCurrentChatTexts.push(cleaned);
+        }
+    }
+    hasDeliveredCurrentChatViaTool(agent) {
+        const req = this.requests.get(agentId(agent));
+        return !!req && !req.controller.signal.aborted && req.deliveredCurrentChatViaTool;
+    }
+    getDeliveredCurrentChatTexts(agent) {
+        const req = this.requests.get(agentId(agent));
+        if (!req || req.controller.signal.aborted)
+            return [];
+        return [...req.deliveredCurrentChatTexts];
     }
     async hasDeliveredFile(agent, path) {
         const req = this.requests.get(agentId(agent));
@@ -1344,8 +1367,10 @@ export class CompanionRuntime {
         const requestHandle = this.requestContext(agent)?.handle;
         return this.serialSend(async () => {
             signal.throwIfAborted();
-            if (!text.trim() || text.length > 4500)
+            const cleanedText = stripBubbleDelimiters(text);
+            if (!text.trim() || text.length > 4500 || !cleanedText || cleanedText.length > 4500) {
                 throw new Error('文字须在 1 到 4500 字之间');
+            }
             const optMention = opts?.mentionOpenId?.trim();
             if (optMention && /[\s:@<>]/.test(optMention)) {
                 throw new Error('要 @ 的成员 OpenID 格式无效');
@@ -1362,15 +1387,21 @@ export class CompanionRuntime {
             }
             const actualTarget = `${route.scope}:${route.peerId}`;
             const canonicalTarget = mentionOpenId ? `group:${route.peerId}@${mentionOpenId}` : actualTarget;
-            const trimmedText = text.trim();
             const outboundText = mentionOpenId
-                ? (trimmedText.includes(`<@${mentionOpenId}>`) || trimmedText.includes(`<@!${mentionOpenId}>`)
-                    ? trimmedText
-                    : `<@${mentionOpenId}> ${trimmedText}`)
-                : text;
+                ? (cleanedText.includes(`<@${mentionOpenId}>`) || cleanedText.includes(`<@!${mentionOpenId}>`)
+                    ? cleanedText
+                    : `<@${mentionOpenId}> ${cleanedText}`)
+                : cleanedText;
             const binding = this.bindingFor(agent);
-            if (binding && actualTarget === `${binding.scope}:${binding.peerId}` && this.hasDeliveredText(agent, outboundText)) {
-                return { status: 'already_sent', reused: true, target: canonicalTarget };
+            const isCurrentChat = !!binding && actualTarget === `${binding.scope}:${binding.peerId}`;
+            if (isCurrentChat && this.hasDeliveredText(agent, outboundText)) {
+                this.noteCurrentChatToolText(agent, outboundText, requestHandle);
+                return {
+                    status: 'already_sent',
+                    reused: true,
+                    target: canonicalTarget,
+                    note: '已发送到当前聊天，本轮无需再重复输出回复文字',
+                };
             }
             const result = await this.effect(agent, route, 'text', `${canonicalTarget}:${outboundText.trim().replaceAll('\r\n', '\n')}`, async () => {
                 signal.throwIfAborted();
@@ -1384,10 +1415,19 @@ export class CompanionRuntime {
                 };
             }, requestKey, canonicalTarget);
             this.noteReplyDelivered(agent, actualTarget, outboundText, requestHandle);
+            if (isCurrentChat) {
+                this.noteCurrentChatToolText(agent, outboundText, requestHandle);
+                if (result.reused !== true) {
+                    const sentMsgId = typeof result.messageId === 'string' ? result.messageId : undefined;
+                    this.gateway?.onCurrentChatToolSent?.(route.scope, route.peerId, outboundText, sentMsgId);
+                }
+            }
             if (result.reused !== true) {
                 this.recordProactiveDelivery(agent, route, 'text', outboundText);
             }
-            return result;
+            return isCurrentChat
+                ? { ...result, note: '已发送到当前聊天，本轮无需再重复输出回复文字' }
+                : result;
         });
     }
     async sendFile(agent, absolutePath, target, signal, opts) {

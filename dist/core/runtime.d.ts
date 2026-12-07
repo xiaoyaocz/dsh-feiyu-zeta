@@ -94,6 +94,7 @@ interface GatewayHandle {
     }>;
     mediaRoot: string;
     onProactiveSent?: (scope: ChatScope, peerId: string, text: string, proactiveId: string) => void;
+    onCurrentChatToolSent?: (scope: ChatScope, peerId: string, text: string, msgId?: string) => void;
 }
 export interface ActiveTurnMeta {
     conversationLabel: string;
@@ -209,6 +210,9 @@ export declare class CompanionRuntime implements ModuleHost {
     private requestContext;
     noteReplyDelivered(agent: unknown, target?: string, text?: string, expectedHandle?: string): void;
     hasDeliveredText(agent: unknown, text: string): boolean;
+    private noteCurrentChatToolText;
+    hasDeliveredCurrentChatViaTool(agent: unknown): boolean;
+    getDeliveredCurrentChatTexts(agent: unknown): string[];
     hasDeliveredFile(agent: unknown, path: string): Promise<boolean>;
     isAdministrator(senderId: string): boolean;
     authorityFor(agent: unknown): RequestAuthority | undefined;

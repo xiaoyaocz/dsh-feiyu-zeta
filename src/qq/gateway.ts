@@ -191,6 +191,21 @@ export async function bootstrapGateway(options: {
     },
   });
 
+  const pushBotGroupHistory = (scope: ChatScope, peerId: string, text: string, msgId?: string) => {
+    if (scope !== 'group') return;
+    const senderName =
+      runtime.disposed || runtime.state.closed ? '大肥鱼' : runtime.state.identity.name;
+    history.push(peerId, {
+      msgId: msgId || `bot-${Date.now()}`,
+      senderId: config.appId,
+      senderName,
+      content: text.slice(0, 300),
+      timestamp: Date.now(),
+      mentionedBot: false,
+      isBot: true,
+    });
+  };
+
   const outbound = new OutboundCoordinator({
     ctx,
     getBot: () => activeBot,
@@ -200,21 +215,7 @@ export async function bootstrapGateway(options: {
     limiter,
     targetCache,
     logger,
-    onBotReply: (scope, peerId, text, msgId) => {
-      if (scope === 'group') {
-        const senderName =
-          runtime.disposed || runtime.state.closed ? '大肥鱼' : runtime.state.identity.name;
-        history.push(peerId, {
-          msgId: msgId || `bot-${Date.now()}`,
-          senderId: config.appId,
-          senderName,
-          content: text.slice(0, 300),
-          timestamp: Date.now(),
-          mentionedBot: false,
-          isBot: true,
-        });
-      }
-    },
+    onBotReply: pushBotGroupHistory,
   });
 
   const batcher = new InboundBatcher({
@@ -285,20 +286,9 @@ export async function bootstrapGateway(options: {
       },
       mediaRoot,
       onProactiveSent: (scope, peerId, text, proactiveId) => {
-        if (scope === 'group') {
-          const senderName =
-            runtime.disposed || runtime.state.closed ? '大肥鱼' : runtime.state.identity.name;
-          history.push(peerId, {
-            msgId: `proactive-${proactiveId}`,
-            senderId: config.appId,
-            senderName,
-            content: text.slice(0, 300),
-            timestamp: Date.now(),
-            mentionedBot: false,
-            isBot: true,
-          });
-        }
+        pushBotGroupHistory(scope, peerId, text, `proactive-${proactiveId}`);
       },
+      onCurrentChatToolSent: pushBotGroupHistory,
     },
     config.appId,
   );

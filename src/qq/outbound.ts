@@ -34,6 +34,15 @@ function extractTextBlocks(content: unknown): string {
     .trim();
 }
 
+function hasToolCallBlocks(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  return content.some((b) => {
+    if (!b || typeof b !== 'object') return false;
+    const type = (b as { type?: unknown }).type;
+    return type === 'tool-call' || type === 'tool_use';
+  });
+}
+
 export function registerChatSkipTool(runtime: CompanionRuntime): void {
   registerJsonTool(runtime.ctx, {
     name: 'chat_skip',
@@ -53,6 +62,7 @@ export function registerChatSkipTool(runtime: CompanionRuntime): void {
 interface TurnDeliveryState {
   buffer: OutboundBuffer;
   committedTexts: string[];
+  fallbackToolStepText: string;
   stream?: StreamSession;
   streamText: string;
   flushPromise?: Promise<void>;
@@ -103,18 +113,24 @@ export class OutboundCoordinator {
       if (event.type === 'turn/start') {
         state.buffer.clear();
         state.committedTexts.length = 0;
+        state.fallbackToolStepText = '';
         state.stream = undefined;
         state.streamText = '';
+        state.flushPromise = undefined;
         return;
       }
 
       if (event.type === 'assistant/message') {
         const msg = event.data?.message ?? event.message;
         const text = extractTextBlocks(msg?.content);
-        if (text) {
-          state.buffer.push(text);
-          state.committedTexts.push(text);
+        if (!text) return;
+        if (hasToolCallBlocks(msg?.content)) {
+          state.fallbackToolStepText = text;
+          return;
         }
+        state.fallbackToolStepText = '';
+        state.buffer.push(text);
+        state.committedTexts.push(text);
         return;
       }
 
@@ -133,7 +149,7 @@ export class OutboundCoordinator {
         if (errMsg) {
           this.options.logger?.error(`[qq/outbound] 回合结束异常 (${sessionId}): ${errMsg}`);
         }
-        state.flushPromise = this.flushTurn(sessionId, state).finally(() => {
+        state.flushPromise = this.flushTurn(sessionId, state, okReason).finally(() => {
           const resolvers = state.waiters.splice(0, state.waiters.length);
           for (const resolve of resolvers) resolve();
         });
@@ -158,6 +174,13 @@ export class OutboundCoordinator {
       const state = this.ensureTurnState(sid);
       if (frame.type === 'start') {
         state.streamText = '';
+        if (
+          this.options.runtime.isGroupSkipped(record.agent) ||
+          this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)
+        ) {
+          state.stream = undefined;
+          return;
+        }
         const bot = this.activeBot();
         if (!bot) {
           state.stream = undefined;
@@ -207,6 +230,7 @@ export class OutboundCoordinator {
       state = {
         buffer: new OutboundBuffer(),
         committedTexts: [],
+        fallbackToolStepText: '',
         streamText: '',
         waiters: [],
       };
@@ -215,16 +239,27 @@ export class OutboundCoordinator {
     return state;
   }
 
-  private async flushTurn(sessionId: string, state: TurnDeliveryState): Promise<void> {
+  private async flushTurn(sessionId: string, state: TurnDeliveryState, okReason = true): Promise<void> {
     const record = this.options.manager.findBySessionId(sessionId);
     if (!record) {
       state.buffer.clear();
+      state.fallbackToolStepText = '';
       return;
     }
 
     if (this.options.runtime.isGroupSkipped(record.agent)) {
       state.buffer.clear();
       state.committedTexts.length = 0;
+      state.fallbackToolStepText = '';
+      return;
+    }
+
+    if (this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)) {
+      state.buffer.clear();
+      state.committedTexts.length = 0;
+      state.fallbackToolStepText = '';
+      state.stream = undefined;
+      state.streamText = '';
       return;
     }
 
@@ -258,6 +293,13 @@ export class OutboundCoordinator {
       this.options.logger?.warn(`[qq/outbound] 尚未连接 QQ 网关，跳过发送 (${record.scope}:${record.peerId})`);
       state.buffer.clear();
       return;
+    }
+
+    const fallbackText = state.fallbackToolStepText;
+    state.fallbackToolStepText = '';
+    if (!state.buffer.peekJoined() && okReason && fallbackText) {
+      state.buffer.push(fallbackText);
+      state.committedTexts.push(fallbackText);
     }
 
     const chatCfg = this.options.runtime.disposed || this.options.runtime.state.closed
@@ -306,13 +348,18 @@ export class OutboundCoordinator {
 
   async waitForTurnDelivery(sessionId: string, timeoutMs = 15_000): Promise<string> {
     const state = this.turns.get(sessionId);
-    if (!state) return '';
+    const record = this.options.manager.findBySessionId(sessionId);
+    if (!state) {
+      return record && this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)
+        ? this.options.runtime.getDeliveredCurrentChatTexts(record.agent).join('\n').trim()
+        : '';
+    }
     if (state.flushPromise) {
       await Promise.race([
         state.flushPromise,
         delay(timeoutMs).catch(() => {}),
       ]);
-    } else if (state.buffer.hasAny()) {
+    } else if (state.buffer.peekJoined()) {
       await Promise.race([
         new Promise<void>((resolve) => state.waiters.push(resolve)),
         delay(3000).catch(() => {}),
@@ -322,7 +369,11 @@ export class OutboundCoordinator {
     }
     const text = state.committedTexts.join('\n').trim();
     state.committedTexts.length = 0;
-    return text;
+    if (text) return text;
+    if (record && this.options.runtime.hasDeliveredCurrentChatViaTool(record.agent)) {
+      return this.options.runtime.getDeliveredCurrentChatTexts(record.agent).join('\n').trim();
+    }
+    return '';
   }
 
   dispose(): void {

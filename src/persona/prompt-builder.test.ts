@@ -43,6 +43,7 @@ describe('persona/prompt-builder', () => {
     expect(groupPrompt).toContain('整体回应一次');
     expect(groupPrompt).toContain('|||');
     expect(groupPrompt).toContain('不要使用 ||| 连发多条气泡');
+    expect(groupPrompt).toContain('不要对当前群聊调用 qq_send');
     expect(groupPrompt).not.toMatch(/DeepSeek Harness|software engineering|bash|tool call conventions/i);
 
     const multiBubbleSettings = defaultSettings();
@@ -66,6 +67,7 @@ describe('persona/prompt-builder', () => {
       memoryEngine: memory,
     });
     expect(directPrompt).toContain('一对一私聊');
+    expect(directPrompt).toContain('不要对当前聊天调用 qq_send');
     expect(directPrompt).not.toContain('chat_skip');
 
     memory.saveHandover({
@@ -92,6 +94,8 @@ describe('persona/prompt-builder', () => {
     });
     expect(groupDynamic).toContain('不要因为刚翻篇就刻意插嘴');
     expect(groupDynamic).toContain('chat_skip');
+    expect(groupDynamic).toContain('不要对当前聊天调用 qq_send');
+    expect(groupDynamic).not.toContain('target: group:');
 
     memory.close();
   });

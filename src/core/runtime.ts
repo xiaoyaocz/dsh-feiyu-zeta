@@ -14,6 +14,7 @@ import { attachCompanionPrompt, type PromptContextInput } from '../persona/promp
 import { toLosslessJson } from '../shared/tool-output.ts';
 import { PLUGIN_ROOT, resolveDshHome, withinPath } from '../shared/utils.ts';
 import type { ChatScope, ConversationBinding, ConversationRecord, ModuleHost } from '../types.ts';
+import { stripBubbleDelimiters } from '../qq/outbound-buffer.ts';
 import { DelegationRegistry } from './delegation.ts';
 import { requestAuthority, toolDenial, type RequestAuthority, type RequestSource } from './permissions.ts';
 import type { SessionManager } from './session-manager.ts';
@@ -41,6 +42,7 @@ interface GatewayHandle {
   sendMediaFile: (target: { scope: ChatScope; targetId: string; msgId?: string }, path: string, signal?: AbortSignal) => Promise<{ outcome: 'sent' | 'missing' | 'failed'; fileUuid?: string; messageId?: string; error?: string }>;
   mediaRoot: string;
   onProactiveSent?: (scope: ChatScope, peerId: string, text: string, proactiveId: string) => void;
+  onCurrentChatToolSent?: (scope: ChatScope, peerId: string, text: string, msgId?: string) => void;
 }
 
 export interface ActiveTurnMeta {
@@ -112,6 +114,8 @@ interface ActiveRequest {
   detach(): void;
   deliveredText: Set<string>;
   deliveredFiles: Set<string>;
+  deliveredCurrentChatViaTool: boolean;
+  deliveredCurrentChatTexts: string[];
   turnMeta: ActiveTurnMeta;
 }
 
@@ -604,6 +608,8 @@ export class CompanionRuntime implements ModuleHost {
       detach: () => signal?.removeEventListener('abort', abort),
       deliveredText: new Set(),
       deliveredFiles: new Set(),
+      deliveredCurrentChatViaTool: false,
+      deliveredCurrentChatTexts: [],
       turnMeta,
     });
     return handle;
@@ -665,6 +671,27 @@ export class CompanionRuntime implements ModuleHost {
     const req = this.requests.get(agentId(agent));
     if (!req || req.controller.signal.aborted) return false;
     return req.deliveredText.has(digest(text.trim().replaceAll('\r\n', '\n')));
+  }
+
+  private noteCurrentChatToolText(agent: unknown, text: string, expectedHandle?: string): void {
+    const req = this.requests.get(agentId(agent));
+    if (!req || req.controller.signal.aborted || (expectedHandle && req.handle !== expectedHandle)) return;
+    req.deliveredCurrentChatViaTool = true;
+    const cleaned = text.trim();
+    if (cleaned && !req.deliveredCurrentChatTexts.includes(cleaned)) {
+      req.deliveredCurrentChatTexts.push(cleaned);
+    }
+  }
+
+  hasDeliveredCurrentChatViaTool(agent: unknown): boolean {
+    const req = this.requests.get(agentId(agent));
+    return !!req && !req.controller.signal.aborted && req.deliveredCurrentChatViaTool;
+  }
+
+  getDeliveredCurrentChatTexts(agent: unknown): string[] {
+    const req = this.requests.get(agentId(agent));
+    if (!req || req.controller.signal.aborted) return [];
+    return [...req.deliveredCurrentChatTexts];
   }
 
   async hasDeliveredFile(agent: unknown, path: string): Promise<boolean> {
@@ -1489,7 +1516,10 @@ export class CompanionRuntime implements ModuleHost {
     const requestHandle = this.requestContext(agent)?.handle;
     return this.serialSend(async () => {
       signal.throwIfAborted();
-      if (!text.trim() || text.length > 4500) throw new Error('文字须在 1 到 4500 字之间');
+      const cleanedText = stripBubbleDelimiters(text);
+      if (!text.trim() || text.length > 4500 || !cleanedText || cleanedText.length > 4500) {
+        throw new Error('文字须在 1 到 4500 字之间');
+      }
       const optMention = opts?.mentionOpenId?.trim();
       if (optMention && /[\s:@<>]/.test(optMention)) {
         throw new Error('要 @ 的成员 OpenID 格式无效');
@@ -1506,15 +1536,21 @@ export class CompanionRuntime implements ModuleHost {
       }
       const actualTarget = `${route.scope}:${route.peerId}`;
       const canonicalTarget = mentionOpenId ? `group:${route.peerId}@${mentionOpenId}` : actualTarget;
-      const trimmedText = text.trim();
       const outboundText = mentionOpenId
-        ? (trimmedText.includes(`<@${mentionOpenId}>`) || trimmedText.includes(`<@!${mentionOpenId}>`)
-            ? trimmedText
-            : `<@${mentionOpenId}> ${trimmedText}`)
-        : text;
+        ? (cleanedText.includes(`<@${mentionOpenId}>`) || cleanedText.includes(`<@!${mentionOpenId}>`)
+            ? cleanedText
+            : `<@${mentionOpenId}> ${cleanedText}`)
+        : cleanedText;
       const binding = this.bindingFor(agent);
-      if (binding && actualTarget === `${binding.scope}:${binding.peerId}` && this.hasDeliveredText(agent, outboundText)) {
-        return { status: 'already_sent', reused: true, target: canonicalTarget };
+      const isCurrentChat = !!binding && actualTarget === `${binding.scope}:${binding.peerId}`;
+      if (isCurrentChat && this.hasDeliveredText(agent, outboundText)) {
+        this.noteCurrentChatToolText(agent, outboundText, requestHandle);
+        return {
+          status: 'already_sent',
+          reused: true,
+          target: canonicalTarget,
+          note: '已发送到当前聊天，本轮无需再重复输出回复文字',
+        };
       }
       const result = await this.effect(
         agent,
@@ -1536,10 +1572,19 @@ export class CompanionRuntime implements ModuleHost {
         canonicalTarget,
       );
       this.noteReplyDelivered(agent, actualTarget, outboundText, requestHandle);
+      if (isCurrentChat) {
+        this.noteCurrentChatToolText(agent, outboundText, requestHandle);
+        if (result.reused !== true) {
+          const sentMsgId = typeof result.messageId === 'string' ? result.messageId : undefined;
+          this.gateway?.onCurrentChatToolSent?.(route.scope, route.peerId, outboundText, sentMsgId);
+        }
+      }
       if (result.reused !== true) {
         this.recordProactiveDelivery(agent, route, 'text', outboundText);
       }
-      return result;
+      return isCurrentChat
+        ? { ...result, note: '已发送到当前聊天，本轮无需再重复输出回复文字' }
+        : result;
     });
   }
 

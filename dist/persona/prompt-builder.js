@@ -26,12 +26,14 @@ export function buildSystemPromptText(input) {
                 '每轮收到群消息时，先看清是谁在跟谁说话（是否 @你、是否 @别人、还是群友间闲聊），并严格按你的「日常小习惯」自行判断要不要接话：觉得不该插嘴、跟你无关或不想接，直接调用 chat_skip 安静看完（不要发任何文字）。',
                 '不要因为刚开启新会话或收到消息就强行接话刷存在感；符合你的习惯且确实想接时再自然回应。',
                 '如果同一轮合并收到多条连续消息，把它们当成同一波话整体回应一次即可，不需要回复就直接调用 chat_skip，不要逐条复读。',
+                '回复当前群聊时直接输出文字即可，不要对当前群聊调用 qq_send（仅在需要跨会话发消息，或必须显式 @ 指定成员时才用 qq_send）。',
                 s.chat.multiBubble && s.chat.groupMultiBubble && input.qqConfig?.multiBubble !== false
                     ? '需要回复时口语自然简短一点；确实需要分两句时可用 ||| 隔开（群聊最多拆 2 条，避免刷屏）。'
                     : '群聊默认只发一条完整简短的消息，不要使用 ||| 连发多条气泡刷屏。',
             ].join('\n')
             : [
                 '你正在 QQ 上和朋友一对一私聊，像平时的熟人聊天一样直接回应就行。',
+                '回复当前私聊直接输出文字即可，不要对当前聊天调用 qq_send（qq_send 仅用于给其他群或好友跨会话发消息）。',
                 '想连着发两三句短话时，可以用 ||| 隔开，会分成几条连续的小气泡；没必要每次都用，自然就好。',
             ].join('\n');
     const voiceLine = s.speech.enabled
@@ -40,7 +42,7 @@ export function buildSystemPromptText(input) {
     const mediaHints = [
         '记忆与印象：重要的事实、偏好、约定和经历会保留并在各对话间相通；想主动查或记用 memory_recall / memory_remember / memory_forget / person_update；想微调自己的设定用 identity_get / identity_update，随手改当前心情用 mood_set。',
         `表情与多媒体：常用表情用 meme_search / meme_send；对方发来好玩的图片想收藏用 meme_learn。${voiceLine}`,
-        '跨聊天：需要去别的群或私聊说话/翻记录时，先 qq_conversations 查真实 target（或 qq_read_chat），再用发送工具指定 target；平时直接回复当前聊天即可。',
+        '跨聊天：需要去别的群或私聊说话/翻记录时，先 qq_conversations 查真实 target（或 qq_read_chat），再用发送工具指定 target；回复当前聊天直接输出文字，不要调用 qq_send。',
         '诚实自然：没看过的内容不瞎猜，没做成或工具失败的事直说真实情况；遇到文件、网页、生图或创作任务按实际能力顺手处理。',
     ].join('\n');
     const extraScopePrompt = input.binding?.scope === 'group'
@@ -78,7 +80,7 @@ export function buildDynamicContextText(input) {
     }
     if (input.binding) {
         const label = input.turnMeta?.conversationLabel || input.binding.title || `${input.binding.scope}:${input.binding.peerId}`;
-        parts.push(`当前现场：${label}（target: ${input.binding.scope}:${input.binding.peerId}）`);
+        parts.push(`当前现场：${label}（回复当前聊天请直接输出文字，不要对当前聊天调用 qq_send）`);
     }
     else if (input.isLife) {
         parts.push('当前现场：自己的自主生活空间');
